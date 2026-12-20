@@ -9,12 +9,12 @@ format:
     transition: fade
 ---
 
-## 1. Khi `AVG(latency_ms)` nói dối
+## 1. Khi giá trị trung bình che khuất đuôi độ trễ
 
-- Dashboard báo: *Latency trung bình = 580 ms*.
-- Thực tế: 15% request dính `rate_limit` / `timeout`, đẩy **P95 lên > 1,100 ms**.
-- Multi-turn chat nhồi lại lịch sử ở mỗi lượt làm tổng token tăng phi tuyến.
-- Cần công cụ phân tích **tại chỗ (in-process)** trên JSONL/Parquet mà không phải dựng Postgres hay Spark.
+- `AVG(latency_ms)` và `P50` trông tốt có thể che khuất hoàn toàn các request `rate_limit` / `timeout`.
+- Trên tập mẫu `llm_logs.jsonl` (150 requests): `gpt-4o-mini` có **P50 = 455.0 ms** nhưng **P95 = 1440.5 ms**!
+- Multi-turn chat cần Window Functions để theo dõi `cumulative_tokens` và `gap_seconds` theo từng phiên.
+- DuckDB chạy **in-process vectorized OLAP** trực tiếp trên JSONL/Parquet mà không cần server DB.
 
 ::: {.notes}
 Nhắc học viên phân biệt chỉ số trung bình (mean) với phân vị đuôi (P95/P99) trong SLA của dịch vụ LLM.
@@ -94,12 +94,12 @@ flowchart LR
 
 ## 9. Ma trận chọn công cụ xử lý dữ liệu
 
-| Quy mô | Công cụ khuyên dùng | Lý do |
+| Quy mô | Công cụ phù hợp | Lý do |
 | --- | --- | --- |
-| `< 500 MB` | Pandas / Polars | Tiện lợi trong notebook |
-| `500 MB – 50 GB (1 máy)` | **Polars Lazy + DuckDB** | Đa luồng, pushdown, out-of-core |
-| `50 GB – TB (Cụm GPU)` | **Ray Data** | Batch inference/embedding phân tán |
-| `TB – PB (Enterprise)` | **PySpark / BigQuery / Snowflake** | Hệ sinh thái Lakehouse |
+| Dữ liệu nhỏ vừa RAM | Pandas / Polars | Tương thích hệ sinh thái notebook |
+| Vài trăm MB – vài chục GB (1 máy) | **Polars Lazy + DuckDB** | Đa luồng, pushdown, out-of-core |
+| Cụm CPU/GPU đa node | **Ray Data** | Batch inference/embedding phân tán |
+| Lakehouse quy mô rất lớn | **PySpark / BigQuery / Snowflake** | Tích hợp hệ sinh thái enterprise |
 
 ## 10. Thực hành & Kiểm chứng
 

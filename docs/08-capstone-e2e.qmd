@@ -1,27 +1,31 @@
 ---
 title: "Module 08 — Capstone End-to-End & CI/CD DataOps trên GitHub Actions"
-subtitle: "Tích hợp toàn bộ 7 module, Quality Gates, giải phẫu 4 Workflows và bản đồ nâng cấp Cloud"
+subtitle: "Tích hợp 7 module thành DAG hoàn chỉnh, Automated Quality Gates, giải phẫu 4 Workflows và bản đồ Cloud"
 ---
+
+> **Trình độ** trung cấp–nâng cao · **Thời lượng** ~2.0 giờ (đọc + thực hành) · **Kiến thức tiên quyết** [Module 01](01-formats-storage.qmd)–[07](07-rag-incremental-sync.qmd) · **Môi trường** CPU (Python 3.12, `uv`, Quarto, GitHub Actions)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Kết nối toàn bộ kiến thức từ Module 01 đến 07 thành một **Capstone DAG hoàn chỉnh**: Ingest -> Curate -> Validate/Manifest -> Log Analytics -> RAG Incremental Sync -> Automated Quality Report.
-- Thiết kế **Automated Quality Gates** (ngưỡng chặn tự động nếu dữ liệu đầu ra sụt giảm hoặc có bản ghi lỗi bất thường).
-- Đọc hiểu chi tiết kiến trúc của 4 **GitHub Actions Workflows** đi kèm repo để vận hành một dự án dữ liệu "sống".
-- Nắm vững **bản đồ chuyển đổi 1-1** từ stack local-first sang kiến trúc production trên Cloud.
+- Kết nối đầy đủ 6 tác vụ (`ingest`, `curate`, `validate_and_export_sft`, `analyze_logs`, `sync_rag`, `generate_report`) thành một DAG idempotent duy nhất qua `course_pipeline.capstone`.
+- Thiết kế và kiểm chứng các **Automated Data Quality Gates** chặn phát hành khi số lượng dòng, tỷ lệ giữ lại, SHA-256 hoặc chỉ mục RAG vi phạm ngưỡng.
+- Đọc hiểu chi tiết cấu trúc 4 **GitHub Actions Workflows** đi kèm repository (`deploy-docs.yml`, `test-labs.yml`, `demo-daily-pipeline.yml`, `lint-and-guard.yml`).
+- Ánh xạ chính xác 1-1 từ stack local-first của khóa học sang kiến trúc hạ tầng doanh nghiệp khi quy mô vượt một máy.
 :::
 
-## 1. Tình huống thực tế: Biến Notebook rời rạc thành Data Product tự vận hành
+## 1. Đặt vấn đề & Động lực kỹ thuật
 
-Rất nhiều dự án Data Science kết thúc ở một thư mục chứa `clean_v1.ipynb`, `clean_v2_final.ipynb` nằm trên máy cá nhân. Khi người khác tham gia dự án hoặc cần cập nhật dữ liệu hàng tuần, mọi thứ sụp đổ vì không chạy lại được.
+Các thành phần kỹ thuật học ở [Module 01](01-formats-storage.qmd)–[07](07-rag-incremental-sync.qmd) chỉ phát huy giá trị bền vững khi được **đóng gói thành một pipeline duy nhất, có kiểm thử tự động và báo cáo minh bạch sau mỗi lần chạy**.
 
-Trong Module cuối này, toàn bộ pipeline được đóng gói thành Python package chuẩn (`course_pipeline.capstone`), kiểm thử tự động trên từng Pull Request, chạy demo theo lịch hàng ngày và tự động xuất bản báo cáo lên **GitHub Pages**.
+Nếu không có lớp tích hợp và CI/CD này, bài giảng và pipeline dễ rơi vào hai trạng thái suy thoái:
+- **Code bitrot:** bản cập nhật thư viện mới (ví dụ Polars, DuckDB, PyArrow) làm vỡ đoạn mã trong notebook mà tác giả không hay biết.
+- **Chất lượng dữ liệu trôi dạt âm thầm (*silent drift*):** dữ liệu đầu vào thay đổi nhưng báo cáo không tự cập nhật hoặc không có Quality Gate chặn release.
 
-## 2. Kiến trúc Capstone DAG & 4 GitHub Actions Workflows
+## 2. Kiến trúc Capstone DAG & Giải phẫu 4 Workflows
 
 ```{mermaid}
 flowchart LR
-    subgraph Data["Input (data/sample)"]
+    subgraph Data["data/sample/"]
         Raw["raw_corpus.jsonl"]
         Eval["eval_benchmark.jsonl"]
         Logs["llm_logs.jsonl"]
@@ -37,22 +41,48 @@ flowchart LR
         T5 --> T6
     end
     Data --> T1
-    T6 --> Out["SFT Parquet + Manifest + RAG DB + latest-quality-report.qmd"]
-    Out --> Pages["GitHub Actions -> quarto render -> GitHub Pages"]
+    T6 --> Out["sft_dataset.parquet + manifest.json + rag_index.duckdb + latest-quality-report.qmd"]
+    Out --> Pages["deploy-docs.yml -> quarto render -> GitHub Pages"]
 ```
 
-### Giải phẫu 4 GitHub Actions Workflows trong `.github/workflows/`
+### Chi tiết 4 GitHub Actions Workflows trong `.github/workflows/`
 
-| Workflow | Trigger | Cơ chế & Giá trị kỹ thuật |
-| --- | --- | --- |
-| **`deploy-docs.yml`** | `push` lên `main`, `workflow_dispatch` | Xin quyền `pages: write` + `id-token: write`; chạy `capstone` làm mới Quality Report; truyền `QUARTO_PYTHON` trỏ thẳng tới `.venv/bin/python` để Quarto dùng đúng thư viện đã cài qua `uv sync`; render `_site/` và deploy lên GitHub Pages. |
-| **`test-labs.yml`** | `push`, `pull_request`, `workflow_dispatch` | Chạy toàn bộ `pytest -v` (bao gồm thực thi tất cả block Python trong `docs/*.qmd`), chạy 4 script `labs/*.py` và kiểm chứng Capstone CLI. Đảm bảo bài giảng **không bao giờ bị mục nát code (bitrot)**. |
-| **`demo-daily-pipeline.yml`** | `cron: "0 2 * * *"` & `workflow_dispatch` (nhận `run_date`) | Minh họa scheduled batch pipeline & **backfill thủ công** theo ngày; đẩy bảng tóm tắt vào `$GITHUB_STEP_SUMMARY` và lưu artifact 14 ngày. |
-| **`lint-and-guard.yml`** | `push`, `pull_request` | Chạy `ruff check`, `ruff format --check` và script kiểm tra mọi file được Git theo dõi phải `<= 5 MB` (ngăn commit nhầm dataset lớn). |
+| Workflow | Trigger | Quyền (`permissions`) | Chức năng chính |
+| --- | --- | --- | --- |
+| **`deploy-docs.yml`** | `push` (`main`), `workflow_dispatch` | `contents: read`, `pages: write`, `id-token: write` | Chạy `capstone` làm mới Quality Report -> cài Quarto -> `quarto render` với `QUARTO_PYTHON` trỏ vào `.venv/bin/python` -> deploy `_site/` lên GitHub Pages. |
+| **`test-labs.yml`** | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | Chạy `pytest -v` (kiểm tra cả logic pipeline, `_quarto.yml`, slide decks, workflow YAMLs và thực thi tuần tự mọi block `{python}` trong `docs/*.qmd` từ `cwd=docs/`), chạy 4 script lab và kiểm thử Capstone CLI. |
+| **`demo-daily-pipeline.yml`** | `cron: "0 2 * * *"`, `workflow_dispatch` (`run_date`) | `contents: read` | Minh họa batch pipeline chạy theo lịch hàng ngày và backfill thủ công qua input `run_date`, ghi báo cáo vào `$GITHUB_STEP_SUMMARY` và lưu artifact 14 ngày. |
+| **`lint-and-guard.yml`** | `push`, `pull_request` | `contents: read` | Chạy `ruff check .`, `ruff format --check .` và quét `git ls-files` chặn commit tệp lớn hơn 5 MB. |
 
-## 3. Thực hành từng bước: Chạy Capstone, Quality Gate & Executive Dashboard
+## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-### 3.1 Chạy toàn bộ Capstone DAG và kiểm tra tất cả Artifacts sinh ra
+```python
+# Trích từ src/course_pipeline/capstone.py
+tasks = [
+    TaskSpec(name="ingest", fn=task_ingest, retries=1),
+    TaskSpec(name="curate", fn=task_curate, deps=("ingest",), retries=1),
+    TaskSpec(name="validate_and_export_sft", fn=task_validate_export, deps=("curate",), retries=1),
+    TaskSpec(name="analyze_logs", fn=task_analyze_logs, deps=("ingest",), retries=1),
+    TaskSpec(name="sync_rag", fn=task_sync_rag, deps=("ingest",), retries=1),
+    TaskSpec(
+        name="generate_report",
+        fn=task_generate_report,
+        deps=("validate_and_export_sft", "analyze_logs", "sync_rag"),
+        retries=1,
+    ),
+]
+
+runner = PipelineRunner(state_dir=state_dir)
+task_results = runner.run(tasks, run_id=run_id, force=force)
+```
+
+Cấu trúc này đảm bảo `generate_report` chỉ chạy sau khi **cả 3 nhánh** (`validate_and_export_sft`, `analyze_logs`, `sync_rag`) đã hoàn tất và ghi artifact ra đĩa. Mọi task có `retries=1` để chịu lỗi tạm thời.
+
+Trong `_quarto.yml`, khóa `project.render` chỉ liệt kê tường minh `index.qmd`, `syllabus.qmd`, `docs/*.qmd`, `slides/*.qmd`, `reports/*.qmd` và `glossary.qmd` — ngăn Quarto render nhầm dữ liệu mẫu `data/sample/rag_docs/*.md` vào trang web và `search.json`.
+
+## 4. Thực nghiệm chạy thật
+
+### 4.1 Chạy toàn bộ Capstone DAG và kiểm tra Artifacts
 
 ```{python}
 import json
@@ -95,9 +125,7 @@ for task_name, info in result["tasks"].items():
     print(f"  - {task_name:<24}: {info['status']} (attempts={info['attempts']})")
 ```
 
-### 3.2 Áp dụng Automated Data Quality Gates
-
-Trước khi cho phép bước CI deploy hoặc đẩy dataset sang cụm training GPU, ta luôn đặt các **Quality Gate** tường minh:
+### 4.2 Automated Data Quality Gates
 
 ```{python}
 gates = [
@@ -112,19 +140,17 @@ gates = [
 all_passed = all(ok for _, ok in gates)
 print("=== KẾT QUẢ QUALITY GATES ===")
 for label, ok in gates:
-    status = "PASS" if ok else "FAIL"
-    print(f"  [{status}] {label}")
+    print(f"  [{'PASS' if ok else 'FAIL'}] {label}")
 assert all_passed, "Quality gate failed!"
 ```
 
-### 3.3 Trực quan hóa Executive Dashboard từ Output của Capstone
+### 4.3 Executive Dashboard từ Output thực của Capstone
 
 ```{python}
 import matplotlib.pyplot as plt
 
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.0))
 
-# Panel 1: Curation Funnel
 funnel_labels = ["Input", "Quality", "Exact Dedup", "MinHash LSH", "No Contam"]
 funnel_vals = [
     curation_stats["input_count"],
@@ -142,7 +168,6 @@ ax1.bar_label(bars1, padding=3, fontsize=8.5)
 ax1.set_ylim(0, max(funnel_vals) * 1.15)
 ax1.tick_params(axis="x", rotation=12)
 
-# Panel 2: LLM Telemetry Cost & P95 Latency
 m_names = [m["model"] for m in model_summary]
 m_costs = [m["total_cost_usd"] for m in model_summary]
 m_p95 = [m["p95_latency_ms"] for m in model_summary]
@@ -155,7 +180,7 @@ ax2.set_ylim(0, max(m_costs) * 1.22)
 ax2.tick_params(axis="x", rotation=10)
 
 ax2_twin = ax2.twinx()
-lines2 = ax2_twin.plot(m_names, m_p95, color="#dc3545", marker="o", linewidth=2, label="P95 Latency (ms)")
+ax2_twin.plot(m_names, m_p95, color="#dc3545", marker="o", linewidth=2, label="P95 Latency (ms)")
 ax2_twin.set_ylabel("P95 Latency (ms)", color="#dc3545")
 ax2_twin.set_ylim(0, max(m_p95) * 1.25)
 
@@ -167,37 +192,58 @@ plt.tight_layout()
 plt.show()
 ```
 
-## 4. Bản đồ nâng cấp từ Local-First lên Enterprise Production
+**Điều cần quan sát:** Mọi con số trên bảng điều khiển (`67` dòng SFT, `retention_rate_pct = 55.83%`, `8` chunks RAG, chi phí & P95 theo từng model) được đọc trực tiếp từ artifacts mới sinh và khớp 100% với báo cáo tự động tại **[Data Quality Report](../reports/latest-quality-report.qmd)**.
 
-Khi dữ liệu của bạn vượt ngưỡng 1 máy (hàng trăm GB đến TB) hoặc cần chạy dịch vụ 24/7, mọi khái niệm bạn học trong khóa đều ánh xạ 1-1 sang hạ tầng doanh nghiệp:
+## 5. Bản đồ nâng cấp từ Local-First lên Production
 
-| Thành phần trong khóa học | Tương đương trên Cloud / Enterprise Production |
+| Thành phần trong khóa học | Tương đương quy mô lớn (Cloud / Enterprise) |
 | --- | --- |
-| `data/sample/*.jsonl` | Object Storage (AWS S3 / Google Cloud Storage / MinIO) |
-| `PyArrow` & `Parquet (Zstd)` | Sharded Parquet trên S3 hoặc **Apache Iceberg / Delta Lake** |
-| `DuckDB` SQL & `logs_partitioned/` | **BigQuery / Snowflake / ClickHouse / DuckDB MotherDuck** |
-| `Polars Lazy API` | **Ray Data** (khi cần GPU batch inference) hoặc **PySpark** |
-| `MinHashLSH` + `curate_corpus` | **NeMo Curator / DataTrove** chạy phân tán theo nhiều worker |
-| `Pydantic v2` + `DatasetManifest` | **Pandera / Great Expectations** + **DVC / HF Hub / LakeFS** |
-| `PipelineRunner` + GitHub Actions Cron | **Prefect / Dagster / Apache Airflow** |
-| `DuckDBVectorStore` + `HashingEmbedder` | **Postgres (`pgvector`) / Qdrant / Milvus** + `bge-m3` / OpenAI Embeddings |
-
-Xem kết quả chạy thực tế gần nhất được xuất bản trực tiếp cùng website tại: **[Data Quality Report](../reports/latest-quality-report.qmd)**.
+| `data/sample/*.jsonl` | Object Storage (S3 / GCS / MinIO) |
+| `PyArrow` & `Parquet (Zstd)` | Sharded Parquet trên S3 hoặc Apache Iceberg / Delta Lake |
+| `DuckDB` SQL & `logs_partitioned/` | BigQuery / Snowflake / ClickHouse / MotherDuck |
+| `Polars Lazy API` | Ray Data (cụm GPU/CPU) hoặc PySpark |
+| `MinHashLSH` + `curate_corpus` | Pipeline dedup phân tán (ví dụ NeMo Curator / DataTrove) |
+| `Pydantic v2` + `DatasetManifest` | Pandera / Great Expectations + DVC / HF Hub / LakeFS |
+| `PipelineRunner` + GitHub Actions Cron | Prefect / Dagster / Apache Airflow |
+| `DuckDBVectorStore` + `HashingEmbedder` | Postgres (`pgvector`) / Qdrant / Milvus + Dense Embedding model |
 
 ::: {.callout-warning}
-## Cạm bẫy & Anti-patterns khi đưa lên GitHub Actions
-- **Quên truyền `QUARTO_PYTHON`:** Quarto có thể nhặt nhầm Python hệ thống (không có `duckdb`/`polars`) thay vì `.venv/bin/python` do `uv sync` tạo ra.
-- **Lưu secret / API key trực tiếp trong file workflow hoặc sample data:** Luôn dùng GitHub Secrets (`${{ secrets.MY_KEY }}`) và chỉ cấp `permissions` tối thiểu (`contents: read`) cho các workflow không deploy Pages.
-- **Không dọn file tạm trong các `.qmd`:** Nếu code trong `.qmd` ghi đè file đang được Git theo dõi mỗi lần render, kết quả build có thể thiếu nhất quán.
+## Cạm bẫy thực tế & Cách phát hiện
+- **Quên `QUARTO_PYTHON` trong `deploy-docs.yml`.** *Triệu chứng:* Quarto gọi Python hệ thống và báo `ModuleNotFoundError: No module named 'duckdb'`. *Cách phát hiện:* kiểm tra env `QUARTO_PYTHON: ${{ github.workspace }}/.venv/bin/python`.
+- **Không giới hạn `project.render` trong `_quarto.yml`.** *Triệu chứng:* các tệp `.md` trong `data/sample/` vô tình được render thành HTML và lọt vào `search.json`. *Cách phát hiện:* test tự động trong `tests/test_qmd_and_workflows.py` xác nhận mọi mục `render` không chứa `data/`.
+- **Cấp quyền `permissions` quá rộng cho GitHub Actions.** *Nguyên tắc:* chỉ workflow `deploy-docs.yml` cần `pages: write` và `id-token: write`; các workflow còn lại chỉ giữ `contents: read`.
+- **Code trong `.qmd` ghi đè tệp đang theo dõi trong Git.** *Cách phát hiện:* test suite đối chiếu `set(docs_dir.iterdir())` trước và sau khi thực thi từng bài giảng.
 :::
 
-## 5. Bài tập thực hành phân tầng
+## 6. Bài tập thực hành
 
-1. **Cơ bản:** Chạy `make capstone && make test && make lint` để xác nhận toàn bộ pipeline hoạt động xanh trên máy bạn.
-2. **Trung bình:** Thêm một bước kiểm tra Quality Gate vào `src/course_pipeline/capstone.py` (tùy chọn bằng flag hoặc hàm riêng `verify_quality_gates`) sao cho nếu `sft_info["rejected_count"] > 0` thì ném lỗi cảnh báo.
-3. **Nâng cao:** Fork repo lên tài khoản GitHub cá nhân, bật **Settings -> Pages -> Source: GitHub Actions**, push một thay đổi nhỏ và quan sát website bài giảng + Reveal.js slides + Quality Report tự động cập nhật trực tuyến!
+1. **★ Cơ bản:** Chạy `make capstone && make lint && make test` và mở `reports/latest-quality-report.qmd` đối chiếu SHA-256 với `artifacts/capstone/manifest.json`.
+   <details><summary>Gợi ý</summary>Mở hai tệp và kiểm tra trường `content_sha256` khớp chính xác 64 ký tự hex.</details>
 
-## 6. Tóm tắt nhanh (Key Takeaways)
+2. **★★ Trung bình:** Kích hoạt thủ công workflow `demo-daily-pipeline.yml` bằng `gh workflow run demo-daily-pipeline.yml -f run_date=2026-12-18` (trên repo fork của bạn) và kiểm tra tóm tắt trên `$GITHUB_STEP_SUMMARY`.
+   <details><summary>Gợi ý</summary>Input `run_date` được truyền trực tiếp vào `--run-date` của CLI `capstone` để minh họa backfill theo ngày.</details>
 
-- Một pipeline NLP/LLM hoàn chỉnh kết nối chặt chẽ giữa **storage, analytics, curation, validation, reliability và incremental RAG**.
-- **GitHub Actions + Quarto + `uv`** giúp bạn biến mọi khóa học hoặc dự án nghiên cứu thành hệ thống có kiểm thử liên tục, báo cáo sống và tài liệu triển khai chỉ bằng một lần push.
+3. **★★★ Nâng cao:** Bổ sung hàm `check_quality_gates(stats, manifest, rag_stats)` vào `src/course_pipeline/capstone.py` kèm cờ `--fail-on-gate` để CI tự dừng với exit code khác 0 nếu `retention_rate_pct` rơi xuống dưới ngưỡng cấu hình.
+   <details><summary>Gợi ý</summary>Thêm test case truyền ngưỡng quá cao (ví dụ `min_retention_pct=99.0`) để xác nhận gate ném lỗi rõ ràng.</details>
+
+## 7. Câu hỏi tự kiểm tra
+
+1. Vì sao `deploy-docs.yml` cần truyền `QUARTO_PYTHON` trỏ thẳng tới `.venv/bin/python`?
+2. Khác biệt về mục đích và quyền (`permissions`) giữa `deploy-docs.yml` và `test-labs.yml` là gì?
+3. Vì sao khóa `project.render` trong `_quarto.yml` giúp tránh rác trong `search.json`?
+4. Trong đồ thị DAG Capstone, 3 tác vụ nào có thể chạy song song ngay sau khi `ingest` hoàn tất?
+5. Vì sao `tests/test_qmd_and_workflows.py` phải gọi `os.chdir(qmd_path.parent)` trước khi thực thi từng khối `{python}`?
+
+<details><summary>Đáp án gợi ý</summary>
+1. Vì trên Ubuntu runner, Quarto không tự động kích hoạt virtualenv `.venv` do `uv sync` tạo ra; nếu thiếu biến môi trường này, Quarto gọi Python hệ thống thiếu dependency.<br>
+2. `deploy-docs.yml` deploy GitHub Pages nên cần `pages: write` + `id-token: write`; `test-labs.yml` chỉ chạy kiểm thử nên tuân thủ nguyên tắc tối thiểu quyền với `contents: read`.<br>
+3. Mặc định Quarto quét và render mọi tệp `.md`/`.qmd` trong toàn thư mục dự án, bao gồm cả dữ liệu mẫu `data/sample/rag_docs/*.md`.<br>
+4. `curate`, `analyze_logs`, và `sync_rag` (chỉ phụ thuộc duy nhất vào `ingest`).<br>
+5. Để mô phỏng chính xác hành vi của Quarto khi chạy các bài giảng trong `docs/` (kiểm chứng mọi đường dẫn đều phân giải qua `get_sample_data_dir()` thay vì đường dẫn tương đối mong manh).
+</details>
+
+## 8. Tài liệu tham khảo
+
+- ⭐ **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (tổng quan kiến trúc dữ liệu tin cậy).
+- **Quarto Documentation** — *Websites, Rendering & GitHub Actions Publishing*.
+- **GitHub Actions Documentation** — *Workflow syntax, permissions & `GITHUB_STEP_SUMMARY`*.

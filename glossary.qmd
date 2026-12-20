@@ -1,0 +1,37 @@
+---
+title: "Từ điển thuật ngữ (Glossary) — LLM Data Engineering"
+subtitle: "Giải thích súc tích các thuật ngữ kỹ thuật cốt lõi xuất hiện trong 8 Module"
+---
+
+| Thuật ngữ | Định nghĩa ngắn gọn |
+| --- | --- |
+| **Arrow IPC** | Định dạng nhị phân của Apache Arrow giữ nguyên bố cục cột trong bộ nhớ, cho phép đọc gần như không tốn chi phí giải mã (*zero-copy*) giữa PyArrow, Polars và DuckDB. |
+| **Atomic Write** | Kỹ thuật ghi toàn bộ dữ liệu vào tệp tạm cùng filesystem rồi gọi `os.replace()`, đảm bảo tiến trình đọc chỉ thấy bản cũ nguyên vẹn hoặc bản mới nguyên vẹn. |
+| **Backfill** | Chạy lại pipeline cho các khoảng ngày/phân vùng trong quá khứ (ví dụ khi sửa lỗi logic hoặc bổ sung nguồn dữ liệu mới). |
+| **Checkpoint / Resume** | Lưu trạng thái hoàn tất của từng task theo `(run_id, task_name)` để lần chạy lại bỏ qua phần đã xong và tiếp tục từ bước lỗi. |
+| **Column Chunk** | Vùng byte liền kề chứa toàn bộ dữ liệu của một cột bên trong một `Row Group` của tệp Parquet. |
+| **CTE (Common Table Expression)** | Biểu thức `WITH tên AS (...)` trong SQL giúp tách truy vấn phức tạp thành các bước dễ đọc và bảo trì. |
+| **DAG (Directed Acyclic Graph)** | Đồ thị có hướng không chu trình mô tả thứ tự phụ thuộc giữa các tác vụ trong một pipeline. |
+| **Data Contamination** | Hiện tượng nội dung của tập đánh giá (`eval_benchmark`) vô tình lọt vào tập huấn luyện, làm điểm đo năng lực mô hình cao giả tạo. |
+| **Data Contract** | Hợp đồng tường minh về kiểu dữ liệu, miền giá trị và ràng buộc giữa bước sinh dữ liệu và bước tiêu thụ dữ liệu (ví dụ Pydantic v2 `SFTExample`). |
+| **Data Lineage** | Khả năng truy vết nguồn gốc của một dataset: sinh ra từ nguồn nào, bằng phiên bản code/pipeline nào, tại thời điểm nào. |
+| **Dead-Letter Queue (DLQ)** | Nơi cách ly các bản ghi vi phạm schema kèm lý do lỗi cụ thể để điều tra sau thay vì làm sập toàn bộ batch job. |
+| **Dictionary Encoding** | Mã hóa nén cột cardinality thấp bằng cách lưu bảng giá trị duy nhất và thay mỗi dòng bằng chỉ số nguyên nhỏ. |
+| **EXDEV** | Mã lỗi POSIX (`Invalid cross-device link`) xảy ra khi gọi `rename()`/`os.replace()` giữa hai filesystem/mount point khác nhau (ví dụ `/tmp` và ổ dữ liệu). |
+| **Exact Deduplication** | Loại bỏ các bản ghi trùng khớp hoàn toàn 100% sau chuẩn hóa bằng mã băm mật mã như SHA-256. |
+| **Hive-style Partitioning** | Quy ước đặt tên thư mục theo dạng `key=value/` (ví dụ `event_date=2026-12-19/`) để query engine tự suy luận cột phân vùng và bỏ qua thư mục không khớp. |
+| **Idempotency** | Tính chất $f(f(x)) = f(x)$: chạy lại cùng một tác vụ nhiều lần với cùng đầu vào logic tạo ra trạng thái cuối giống hệt nhau, không nhân đôi dữ liệu. |
+| **Incremental Sync** | Cơ chế đồng bộ chỉ xử lý phần dữ liệu thực sự thay đổi (thêm/sửa/xóa) dựa trên `content_hash`, bỏ qua dữ liệu không đổi. |
+| **Jaccard Similarity** | Độ tương đồng giữa hai tập $A, B$ định nghĩa bởi $J(A, B) = |A \cap B| / |A \cup B| \in [0, 1]$. |
+| **Lazy Execution** | Xây dựng kế hoạch truy vấn (*logical plan*) trước khi thực thi để optimizer áp dụng tối ưu toàn cục khi gọi `.collect()` hoặc `.sink_parquet()`. |
+| **LSH Banding** | Kỹ thuật chia chữ ký MinHash độ dài $m = b \times r$ thành $b$ dải gồm $r$ hàng để tìm cặp ứng viên tương đồng cao mà không so sánh $O(n^2)$. |
+| **MinHash** | Kỹ thuật băm bảo toàn xác suất sao cho $\Pr[h_{\min}(A) = h_{\min}(B)] = J(A, B)$, giúp xấp xỉ Jaccard similarity bằng vector cố định. |
+| **Out-of-core Processing** | Xử lý tập dữ liệu lớn hơn dung lượng RAM khả dụng bằng cách stream từng lô hoặc tràn tạm ra đĩa. |
+| **Partition Pruning** | Tối ưu của query engine bỏ qua toàn bộ thư mục phân vùng không thỏa điều kiện lọc `WHERE`. |
+| **PII Redaction** | Phát hiện và che giấu thông tin định danh cá nhân (email, số điện thoại, khóa API, mã định danh) trước khi huấn luyện hoặc lưu trữ chia sẻ. |
+| **Predicate Pushdown** | Đẩy điều kiện lọc (`.filter` / `WHERE`) xuống sát tầng đọc nguồn để loại bỏ sớm `Row Group` hoặc dòng dữ liệu không cần thiết. |
+| **Projection Pushdown** | Đẩy danh sách cột cần dùng xuống tầng đọc nguồn để chỉ giải mã đúng những cột thực sự cần thiết. |
+| **RRF (Reciprocal Rank Fusion)** | Công thức gộp nhiều bảng xếp hạng (ví dụ BM25 + dense vector): $\sum_i 1 / (k + r_i(d))$ với hằng số thường dùng $k=60$. |
+| **Row Group** | Khối chia ngang chứa một nhóm các dòng liên tiếp trong tệp Parquet, đi kèm thống kê `min/max` riêng trong `Footer`. |
+| **Vectorized Execution** | Thực thi truy vấn theo từng lô mảng cùng cột (thay vì từng dòng đơn lẻ) giúp tận dụng bộ nhớ đệm CPU. |
+| **Window Function** | Hàm SQL tính toán trên một cửa sổ các dòng liên quan (`OVER (PARTITION BY ... ORDER BY ...)`) mà không gộp mất các dòng chi tiết như `GROUP BY`. |

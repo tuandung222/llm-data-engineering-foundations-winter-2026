@@ -14,19 +14,19 @@ format:
 > Một NLP/LLM Data Scientist có cần biết Data Engineering không?
 
 - **Câu trả lời ngắn:** Rất nên — thậm chí gần như bắt buộc ở mức cơ bản đến khá.
-- Chất lượng **pre-training, SFT và RAG** bị chặn trần bởi chất lượng & tính cập nhật của dữ liệu.
-- 70–80% thời gian làm dự án LLM thực tế là xử lý, lọc, đối chiếu và đồng bộ dữ liệu.
+- Chất lượng **pre-training, SFT và RAG** phụ thuộc trực tiếp vào độ sạch, tính toàn vẹn và khả năng cập nhật của dữ liệu.
+- Pipeline dữ liệu là phần nền tảng quyết định tính tái lập của mọi thí nghiệm mô hình.
 
 ::: {.notes}
 Hỏi cả lớp xem ai từng gặp tình trạng `pandas.read_json()` làm treo máy hoặc train xong mới phát hiện trùng lặp / rò rỉ dữ liệu eval.
 :::
 
-## 2. Bốn sự cố kinh điển khi thiếu nền tảng DE
+## 2. Bốn nhóm sự cố kỹ thuật khi thiếu nền tảng DE
 
-1. **OOM ở 16 GB RAM:** Nạp file JSONL hàng chục GB trực tiếp bằng Pandas.
-2. **Ảo giác "latency trung bình tốt":** Bỏ qua P95/P99 khiến 5–10% người dùng bị timeout.
-3. **Điểm eval ảo & rò rỉ PII:** Không khử trùng lặp, không lọc contamination và không che email/SĐT.
-4. **RAG "kiến thức ma":** Tài liệu nguồn đã bị xóa nhưng chunk cũ vẫn nằm trong Vector DB.
+1. **Quá tải RAM / I/O:** Nạp toàn bộ file JSONL lớn vào bộ nhớ Python eager khi chỉ cần đọc một vài cột.
+2. **Điểm mù tail latency:** Chỉ theo dõi `AVG` mà bỏ qua `P95/P99` (ví dụ `gpt-4o-mini` trong sample: P50 `455 ms`, P95 `1440.5 ms`).
+3. **Dữ liệu bẩn & lộ benchmark:** Thiếu dedup, n-gram decontamination và che giấu PII trước khi fine-tuning.
+4. **Chunk mồ côi trong RAG:** Tài liệu nguồn đã bị xóa nhưng chunk cũ vẫn nằm trong chỉ mục.
 
 ## 3. Ranh giới: Học gì vs Để team DE/Platform làm?
 
@@ -60,7 +60,7 @@ flowchart LR
 
 - **CSV:** Vỡ cấu trúc khi text có dấu phẩy, ngoặc kép, xuống dòng `\n`.
 - **JSONL:** Hỗ trợ JSON lồng nhau, append/stream rất tốt, nhưng tốn đĩa và chậm khi đọc chọn cột.
-- **Parquet (Zstd):** Lưu theo cột -> nén 3–6× -> đọc chọn lọc cột (**Projection Pushdown**).
+- **Parquet (Zstd):** Lưu theo cột -> nén mạnh văn bản (`16.94 KB` so với `111.38 KB` JSONL trên sample 120 dòng) -> **Projection Pushdown**.
 - **Arrow IPC:** Bố cục cột trong RAM -> **zero-copy** trao đổi siêu nhanh giữa Python, Polars, DuckDB.
 
 ## 6. Giải phẫu tệp Apache Parquet
@@ -85,7 +85,7 @@ for batch in stream_jsonl_in_batches(raw_path, batch_size=32):
     process_and_write_shard(batch)
 ```
 
-- Duyệt tuần tự theo batch cố định giúp runner 7 GB RAM xử lý an toàn file 50 GB.
+- Duyệt tuần tự theo batch cố định giúp bộ nhớ đỉnh chỉ phụ thuộc `batch_size`, không phụ thuộc tổng kích thước tệp.
 
 ## 8. Lộ trình 8 Module (~18 giờ)
 

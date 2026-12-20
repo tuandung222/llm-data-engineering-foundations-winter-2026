@@ -10,12 +10,12 @@ Một NLP/LLM Data Scientist **không cần** phải trở thành Data Engineer 
 
 ## 1. Bối cảnh: Vì sao Data Engineering quyết định trần chất lượng của LLM?
 
-Trong các dự án NLP/LLM thực tế (từ pre-training, supervised fine-tuning đến hệ thống RAG doanh nghiệp), 70–80% thời gian kỹ thuật không nằm ở việc thay đổi hàm loss hay chỉnh learning rate, mà nằm ở các câu hỏi dữ liệu rất thực tế:
+Trong các dự án NLP/LLM thực tế (pre-training, supervised fine-tuning hoặc RAG), phần lớn sự cố ảnh hưởng trực tiếp tới chất lượng mô hình bắt nguồn từ tầng dữ liệu chứ không chỉ từ kiến trúc hay siêu tham số:
 
-- Vì sao tập log chat 40 GB làm `pandas.read_json()` sập OOM trên máy 16 GB RAM?
-- Vì sao độ trễ trung bình API chỉ `550 ms` nhưng khách hàng vẫn phàn nàn ứng dụng treo (do P95/P99 timeout)?
-- Vì sao điểm benchmark nội bộ tăng vọt nhưng lên production mô hình lại lặp lại văn bản rác và vô tình lộ số điện thoại người dùng?
-- Vì sao tài liệu chính sách cũ đã xóa khỏi thư mục nguồn nhưng chatbot RAG vẫn trả lời theo quy định cũ?
+- File log hoặc corpus JSONL lớn được đọc bằng công cụ eager đơn luồng làm phình RAM và chậm khi chỉ cần thống kê một vài cột.
+- Chỉ theo dõi latency trung bình (`AVG`) mà bỏ qua phân vị đuôi (`P95`/`P99`) khiến các request gặp `rate_limit` hoặc `timeout` bị che khuất (trong tập mẫu `llm_logs.jsonl` của khóa học, `gpt-4o-mini` có P50 thấp nhất là `455 ms` nhưng P95 cao nhất là `1440.5 ms`!).
+- Thiếu phễu làm sạch (heuristic filter, exact/near dedup, n-gram decontamination, PII redaction) dẫn đến trùng lặp, rò rỉ benchmark hoặc sót thông tin nhạy cảm trong tập SFT.
+- Kho tri thức RAG thiếu đồng bộ tăng dần theo `content_hash` khiến tài liệu đã xóa vẫn để lại chunk mồ côi trong chỉ mục.
 
 Khóa học này giải quyết trọn vẹn 4 bài toán đó bằng **kiến trúc local-first**: mọi ví dụ, biểu đồ và pipeline đều chạy thật trên CPU laptop và GitHub Actions runner miễn phí, không cần GPU hay tài khoản cloud trả phí.
 
@@ -68,6 +68,8 @@ flowchart LR
 | **Chặng 3: Production** | [06 — Orchestration & Reliability](docs/06-orchestration-reliability.qmd) | DAG topological sort, idempotency, checkpoint/resume, POSIX atomic write (`os.replace`) | ~2.0 giờ |
 | | [07 — RAG Incremental Sync](docs/07-rag-incremental-sync.qmd) | Chunking theo heading, state machine 4 trạng thái (add/mod/del/skip), RRF hybrid search | ~2.5 giờ |
 | **Chặng 4: Tích hợp** | [08 — Capstone & CI/CD DataOps](docs/08-capstone-e2e.qmd) | Ghép DAG hoàn chỉnh, Quality Gates, giải phẫu 4 GitHub Actions workflows | ~2.0 giờ |
+
+Tra cứu nhanh toàn bộ khái niệm kỹ thuật tại **[Từ điển thuật ngữ (Glossary)](glossary.qmd)**.
 
 ## 5. Hướng dẫn cài đặt & thực hành nhanh
 

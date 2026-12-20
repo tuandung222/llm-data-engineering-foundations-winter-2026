@@ -1,74 +1,142 @@
 ---
 title: "Module 01 — Storage & Data Formats cho NLP/LLM"
-subtitle: "Từ CSV/JSONL đến cấu trúc vật lý của Apache Parquet, Arrow IPC và streaming hằng số bộ nhớ"
+subtitle: "Bố cục vật lý Row-oriented vs Columnar, giải phẫu Parquet, Arrow IPC và streaming O(batch_size)"
 ---
+
+> **Trình độ** cơ bản–trung cấp · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Python cơ bản (`json`, `pathlib`) · **Môi trường** CPU (Python 3.12, `pyarrow`)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Hiểu sự khác nhau về **bố cục vật lý trên đĩa và trong RAM** giữa lưu trữ dạng dòng (row-oriented) và lưu trữ dạng cột (columnar).
-- Giải phẫu cấu trúc bên trong một file **Apache Parquet**: `Row Group`, `Column Chunk`, `Data Page`, Dictionary/RLE encoding, thuật toán nén `Zstd` và `Footer` thống kê min/max.
-- Phân biệt rõ vai trò của **Parquet** (lưu trữ đĩa dài hạn) và **Apache Arrow IPC** (trao đổi bộ nhớ zero-copy giữa PyArrow, Polars, DuckDB).
-- Tự tay đo kiểm **Projection Pushdown**, chạy benchmark 4 định dạng bằng `pyarrow` và đọc dữ liệu lớn bằng **batch streaming** giữ RAM $O(\text{batch\_size})$.
+- Phân tích được sự khác biệt về bố cục vật lý trên đĩa và trong RAM giữa định dạng dạng dòng (CSV, JSONL) và định dạng dạng cột (Parquet, Arrow IPC).
+- Giải phẫu được cấu trúc nhị phân của tệp Apache Parquet (`Row Group`, `Column Chunk`, `Data Page`, Dictionary/RLE encoding, compression codec và `Footer`).
+- Giải thích và đo đạc trực tiếp được hai cơ chế tối ưu đọc: **Projection Pushdown** và **Predicate Pushdown**.
+- Phân biệt rõ vai trò của **Parquet** (lưu trữ đĩa dài hạn) và **Arrow IPC** (bố cục bộ nhớ cột, zero-copy) trong pipeline NLP/LLM.
+- Cài đặt và kiểm chứng cơ chế đọc **streaming JSONL theo batch** với bộ nhớ đỉnh $O(\text{batch\_size})$.
 :::
 
-## 1. Tình huống thực tế: Cú sập OOM lúc 2 giờ sáng
+## 1. Đặt vấn đề & Động lực kỹ thuật
 
-Bạn nhận được một tệp export log hội thoại LLM nặng **18 GB** từ hệ thống production dưới dạng CSV và JSONL. Hai sự cố xảy ra ngay lập tức:
+Mọi pipeline dữ liệu NLP/LLM đều phải giải quyết cùng một câu hỏi nền tảng trước khi làm sạch hay huấn luyện: **lưu trữ hàng trăm nghìn đến hàng tỷ bản ghi văn bản bằng định dạng nào để vừa nhỏ trên đĩa, vừa an toàn về kiểu dữ liệu, vừa nhanh khi đọc chọn lọc?**
 
-1. **CSV vỡ cấu trúc:** Văn bản prompt của người dùng chứa dấu phẩy, ngoặc kép, thậm chí cả snippet code Python nhiều dòng có `\n`. Chỉ một dòng escape sai làm `pandas.read_csv()` lệch cột ở hàng thứ 412,000.
-2. **JSONL làm tràn RAM:** Khi chuyển sang `pandas.read_json(..., lines=True)`, Pandas cố dựng toàn bộ Python `str` và `dict` trong bộ nhớ (thường phình gấp **3–5 lần** kích thước file text thô). Máy 32 GB RAM nổ **Out-Of-Memory (OOM)** ngay cả khi bạn chỉ muốn thống kê độ dài trường `prompt`!
+Hai lựa chọn quen thuộc ở giai đoạn thử nghiệm nhỏ nhanh chóng bộc lộ hạn chế cấu trúc khi dữ liệu mở rộng:
 
-Bài toán này không giải quyết bằng việc mua máy RAM to hơn — mà bằng việc chọn đúng **định dạng lưu trữ** và **cơ chế đọc**.
+1. **CSV không an toàn với văn bản tự do:** Dữ liệu prompt/response chứa dấu phẩy, dấu ngoặc kép, ký tự xuống dòng `\n` và cấu trúc lồng nhau (`messages: list[dict]`). CSV không có kiểu dữ liệu tường minh (mọi thứ là chuỗi) và phụ thuộc hoàn toàn vào quy tắc escape trích dẫn.
+2. **Đọc toàn bộ JSONL vào bộ nhớ Python không mở rộng được:** Mỗi dòng JSONL là văn bản tự mô tả lặp lại tên khóa (`"prompt"`, `"response"`, `"source"`, ...). Khi parse toàn bộ vào `list[dict]` hoặc DataFrame thuần Python, mỗi chuỗi và từ điển đều phát sinh chi phí object header; ngoài ra, để tính một thống kê đơn giản trên một cột (ví dụ độ dài `id`), parser vẫn phải giải mã toàn bộ các byte của cột văn bản dài nằm xen kẽ trên dòng.
 
-## 2. Bản chất kỹ thuật: Row-Oriented vs Columnar
+Bài học này phân tích cơ chế lưu trữ ở tầng thấp của **JSONL**, **CSV**, **Apache Parquet** và **Apache Arrow IPC**, đồng thời đo đạc thực nghiệm trực tiếp trên tập mẫu `data/sample/raw_corpus.jsonl` (120 bản ghi song ngữ Việt–Anh).
 
-### 2.1 Bố cục vật lý trên đĩa
+## 2. Bố cục vật lý: Dạng dòng (Row-oriented) vs Dạng cột (Columnar)
 
-- **Lưu trữ dạng dòng (CSV, JSONL):** Các trường của bản ghi số 1 (`id`, `source`, `prompt`, `response`) nằm cạnh nhau rồi mới đến bản ghi số 2.
-  - *Ưu điểm:* Ghi nối tiếp (append) cực nhanh, đọc từng dòng để stream rất tự nhiên.
-  - *Nhược điểm:* Khi muốn tính `AVG(LEN(prompt))`, CPU vẫn phải đọc và parse toàn bộ phần `response` dài hàng nghìn ký tự nằm xen kẽ! Đồng thời dữ liệu khác kiểu nằm cạnh nhau nên tỷ lệ nén kém.
-- **Lưu trữ dạng cột (Parquet, Arrow IPC):** Toàn bộ giá trị của cột `source` nằm liền kề nhau, rồi đến cột `prompt`, rồi đến cột `response`.
-  - *Ưu điểm:* Các giá trị cùng kiểu, lặp lại cao (như `source="community_vi"` lặp 50,000 lần) được nén bằng **Dictionary Encoding + Run-Length Encoding (RLE) + Zstd** giảm kích thước 3–6 lần. Và quan trọng nhất: engine chỉ đọc đúng cột được yêu cầu (**Projection Pushdown**).
+### 2.1 Cách dữ liệu được xếp nối tiếp theo byte
 
-### 2.2 Giải phẫu bên trong một tệp Apache Parquet
+Giả sử ta có 3 bản ghi với 3 cột `(id, source, text)`. Trên đĩa (một dãy byte một chiều), hai họ định dạng xếp dữ liệu khác hẳn nhau:
+
+- **Dạng dòng (CSV, JSONL):**
+  `[r1.id, r1.source, r1.text] [r2.id, r2.source, r2.text] [r3.id, r3.source, r3.text]`
+  - Ghi nối tiếp (append) một bản ghi mới tốn $O(1)$ thao tác ghi ở cuối tệp.
+  - Đọc tuần tự toàn bộ bản ghi để stream từng dòng rất tự nhiên.
+  - Đọc **chỉ cột `source`** buộc phải quét qua toàn bộ các byte của `r1.text`, `r2.text`, `r3.text`.
+- **Dạng cột (Parquet, Arrow IPC):**
+  `[r1.id, r2.id, r3.id] [r1.source, r2.source, r3.source] [r1.text, r2.text, r3.text]`
+  - Giá trị cùng kiểu, cùng phân phối nằm liền kề nhau, giúp thuật toán nén (Dictionary, RLE, Zstd) khai thác tối đa độ lặp lại cục bộ.
+  - Đọc **chỉ cột `source`** chỉ nhảy tới vùng byte của cột `source` và bỏ qua hoàn toàn các cột khác.
+  - Ghi thêm một dòng đơn lẻ không tối ưu — dữ liệu nên được gom theo lô lớn (batch / row group).
+
+### 2.2 Giải phẫu tệp Apache Parquet
+
+Theo đặc tả `parquet-format` của Apache Software Foundation, một tệp `.parquet` có cấu trúc tự mô tả gồm header, các `Row Group`, và phần `Footer` đặt ở **cuối tệp**:
 
 ```{mermaid}
 flowchart TB
-    subgraph ParquetFile["Cấu trúc vật lý tệp .parquet"]
-        H["Header: Magic bytes 'PAR1'"]
-        subgraph RG1["Row Group 1 (ví dụ 100k dòng)"]
-            CC1["Column Chunk: id (Pages + RLE)"]
-            CC2["Column Chunk: source (Dictionary + Zstd)"]
-            CC3["Column Chunk: text (Plain + Zstd)"]
+    subgraph PQ["Cấu trúc nhị phân tệp .parquet"]
+        H["Magic bytes: PAR1 (4 bytes)"]
+        subgraph RG0["Row Group 0"]
+            C1["Column Chunk: id (Pages + Encoding + Codec)"]
+            C2["Column Chunk: source (Dictionary + Zstd)"]
+            C3["Column Chunk: text (Data Pages + Zstd)"]
         end
-        subgraph RG2["Row Group 2 (100k dòng tiếp)"]
-            CC4["Column Chunks..."]
+        subgraph RG1["Row Group 1 ... k"]
+            C4["Column Chunks tiếp theo"]
         end
-        F["Footer: Schema + RowGroup Offsets + Min/Max Stats + 'PAR1'"]
+        F["Footer (Thrift metadata): Schema + Offset + Min/Max Stats + Length + PAR1"]
     end
-    H --> RG1 --> RG2 --> F
+    H --> RG0 --> RG1 --> F
 ```
 
-Khi DuckDB hoặc Polars mở một tệp Parquet, chúng **đọc phần Footer ở cuối file trước** (chỉ vài KB), biết ngay vị trí byte chính xác của từng `Column Chunk` và giá trị `min/max` trong mỗi `Row Group`. Nhờ đó:
+Vì sao đặt `Footer` ở cuối tệp thay vì đầu tệp? Khi *ghi* tuần tự, writer chưa biết trước tổng số dòng, kích thước từng `Column Chunk` đã nén, hay giá trị `min/max` của từng `Row Group`. Đặt `Footer` ở cuối cho phép writer ghi một lượt (*single-pass sequential write*) rồi mới tổng hợp metadata vào cuối tệp.
 
-1. **Projection Pushdown:** Truy vấn `SELECT id, source` bỏ qua hoàn toàn byte của cột `text`.
-2. **Predicate Pushdown (Row Group Pruning):** Truy vấn `WHERE token_estimate > 500` bỏ qua cả Row Group nếu `max(token_estimate) <= 500`.
+Khi *đọc*, reader thực hiện theo 3 bước:
+1. Đọc 8 bytes cuối tệp để lấy magic `PAR1` và độ dài `Footer` (4 bytes integer).
+2. Đọc `Footer` để biết schema, vị trí byte của từng `Column Chunk`, và thống kê `min/max`/`null_count`.
+3. Thực thi hai tối ưu kinh điển:
+   - **Projection Pushdown:** Chỉ giải mã và truyền I/O các `Column Chunk` có mặt trong danh sách cột được yêu cầu.
+   - **Predicate Pushdown (Row Group Pruning):** Nếu truy vấn có `WHERE x > 500` và `Footer` ghi `max(x) <= 500` cho `Row Group i`, toàn bộ `Row Group i` được bỏ qua mà không đọc byte dữ liệu nào.
 
-### 2.3 Parquet vs Arrow IPC: Đừng nhầm lẫn!
+### 2.3 Bảng so sánh 4 định dạng cốt lõi
 
-| Tiêu chí | CSV | JSONL (NDJSON) | Apache Parquet (Zstd) | Apache Arrow IPC (`.arrow` / `.feather`) |
+| Thuộc tính | CSV | JSONL (NDJSON) | Apache Parquet (Zstd) | Apache Arrow IPC (`.arrow`) |
 | --- | --- | --- | --- | --- |
-| **Kiểu bố cục** | Dạng dòng (Text) | Dạng dòng (Text) | Dạng cột (Nhị phân, nén sâu) | Dạng cột (Nhị phân, khớp bố cục RAM) |
-| **Hỗ trợ nested JSON** | Rất kém | Rất tốt (`dict`, `list`) | Tốt (`struct`, `list`) | Tốt (`struct`, `list`) |
-| **Tỷ lệ nén đĩa** | Thấp | Thấp | **Rất cao (3–6×)** | Trung bình / Không nén mặc định |
-| **Tốc độ đọc vào RAM** | Chậm (parse text) | Chậm (parse JSON từng dòng) | Nhanh (cần giải nén CPU) | **Cực nhanh (zero-copy / mmap)** |
-| **Khi nào dùng?** | Không khuyến khích cho LLM text | Raw ingestion, log append, gọi Batch API | Lưu trữ lâu dài, S3/GCS, chia sẻ dataset | Cache trung gian cục bộ, trao đổi giữa Polars ↔ PyArrow ↔ DuckDB |
+| **Bố cục** | Row, văn bản | Row, văn bản | Column, nhị phân nén | Column, nhị phân theo layout RAM |
+| **Schema & kiểu** | Không có (suy diễn) | Tự mô tả theo từng dòng | Có trong `Footer` | Có trong header/message |
+| **Nested (`list`/`struct`)** | Không hỗ trợ gốc | Hỗ trợ tự nhiên | Hỗ trợ qua Dremel levels | Hỗ trợ gốc |
+| **Nén đĩa** | Không (trừ `.gz`) | Không (trừ `.gz`) | Rất tốt (Dictionary + RLE + Zstd) | Tùy chọn (mặc định không nén) |
+| **Tốc độ đọc RAM** | Chậm (parse text) | Chậm (parse JSON) | Nhanh (cần giải nén codec) | Rất nhanh (ánh xạ trực tiếp / mmap) |
+| **Vai trò chuẩn** | Xuất bảng phẳng cho BI | Raw ingest, append log, Batch API | Lưu trữ dài hạn trên S3/GCS/đĩa | Cache trung gian, trao đổi zero-copy |
 
-## 3. Thực hành từng bước với `pyarrow`
+## 3. Tính tay nhanh chi phí mã hóa & lưu trữ
 
-### 3.1 Chuyển đổi JSONL và soi `Footer Metadata` của Parquet
+Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân biệt (`community_vi`, `docs_en`, `web_crawl`, `support_chat` — trung bình 11 bytes/giá trị):
 
-Hãy dùng trực tiếp `pyarrow.json` và `pyarrow.parquet` để chuyển `raw_corpus.jsonl` sang Parquet (Zstd) rồi đọc metadata bên trong Footer:
+- **Không dùng Dictionary (JSONL lặp cả khóa lẫn giá trị):** riêng giá trị tốn $\approx 1{,}100{,}000\text{ B}$, cộng tên khóa `"source": "",` ($\approx 13\text{ B/dòng}$) thành khoảng **2.4 MB** cho một cột đơn lẻ.
+- **Dùng Dictionary Encoding + Bit-packing (Parquet):** lưu bảng từ điển 4 chuỗi ($\approx 44\text{ B}$), và mỗi dòng chỉ lưu một chỉ số nguyên **2 bits** (vì $\lceil \log_2 4 \rceil = 2$). Phần dữ liệu chỉ số tốn $100{,}000 \times 2 / 8 = 25{,}000\text{ B}$ ($\approx 25\text{ KB}$) — trước cả bước nén Zstd!
+
+> **Lưu ý về dữ liệu nhỏ:** Ở tập mẫu chỉ có 120 dòng, sau khi Dictionary Encoding nén cột `source` và `meta_tag` xuống còn khoảng 180–240 bytes, lớp nén Zstd phía sau có thể không nén thêm được nữa (thậm chí nhỉnh hơn vài byte do frame header của Zstd). Điều này hoàn toàn bình thường và sẽ thấy rõ trong thực nghiệm mục 5.
+
+## 4. Giải phẫu mã nguồn (Code Walkthrough)
+
+Mô-đun [formats.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/formats.py) cung cấp hai khối chức năng chính: benchmark 4 định dạng bằng PyArrow và đọc streaming JSONL theo batch cố định.
+
+```python
+# Trích từ src/course_pipeline/formats.py
+def stream_jsonl_in_batches(
+    jsonl_path: Path, batch_size: int = 32
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield fixed-size JSONL batches so peak RAM stays proportional to ``batch_size``."""
+    if batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer")
+    batch: list[dict[str, Any]] = []
+    with jsonl_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            batch.append(json.loads(stripped))
+            if len(batch) >= batch_size:
+                yield batch
+                batch = []
+    if batch:
+        yield batch
+```
+
+Phân tích độ phức tạp và chi tiết kỹ thuật:
+- **Bộ nhớ đỉnh:** $O(\text{batch\_size} \cdot \bar{L})$ (với $\bar{L}$ là kích thước trung bình một bản ghi), độc lập hoàn toàn với tổng số dòng $N$ của tệp.
+- **Thời gian:** $O(N)$ một lượt đọc tuần tự; `if batch: yield batch` đảm bảo lô dư cuối tệp (khi $N \bmod \text{batch\_size} \neq 0$) không bị đánh rơi.
+- **Kiểm tra đầu vào:** Từ chối ngay `batch_size <= 0` bằng `ValueError` thay vì lặp vô hạn hoặc gom vô tận trong RAM.
+
+```python
+# Trích từ src/course_pipeline/formats.py
+pa_parquet.write_table(table, parquet_out, compression="zstd")
+
+with pa_ipc.new_file(arrow_out, table.schema) as writer:
+    writer.write_table(table)
+```
+
+- `compression="zstd"` cân bằng tốt giữa tỷ lệ nén cao cho văn bản và tốc độ giải nén.
+- `pa_ipc.new_file(...)` ghi định dạng Arrow IPC file (random access theo record batch, khác với `new_stream` chỉ đọc tuần tự).
+
+## 5. Thực nghiệm chạy thật
+
+### 5.1 Soi `Footer Metadata` và chi phí nén từng Column Chunk
 
 ```{python}
 import tempfile
@@ -102,9 +170,11 @@ with tempfile.TemporaryDirectory() as tmp:
         )
 ```
 
-Quan sát kết quả thực tế rất thú vị: các cột cardinality thấp như `source` và `meta_tag` đã được **Dictionary Encoding** nén gọn xuống chỉ ~178–234 bytes *trước khi* qua Zstd (nên tỷ lệ nén của riêng lớp Zstd xấp xỉ `~1.0x`), còn các cột văn bản dài (`prompt`, `response`, `text`) đạt tỷ lệ nén **4.7×–6.7×** cực kỳ ấn tượng dưới Zstd.
+**Điều cần quan sát:**
+- Các cột cardinality thấp (`source`, `meta_tag`) có kích thước `raw` rất nhỏ (chỉ khoảng hai trăm bytes) vì **Dictionary Encoding** đã thay toàn bộ chuỗi lặp bằng chỉ số nguyên *trước* bước Zstd; do đó riêng lớp Zstd đạt tỷ lệ xấp xỉ `~1.0x` (thậm chí slightly `< 1.0x` ở `meta_tag` do Zstd frame header).
+- Các cột văn bản dài (`prompt`, `response`, `text`) không nén tốt bằng dictionary nên bước Zstd đảm nhận việc nén chính, đạt tỷ lệ xấp xỉ **4.7×–6.7×**.
 
-### 3.2 Thử nghiệm Projection Pushdown (đọc 1 cột vs toàn bộ bảng)
+### 5.2 Đo kiểm Projection Pushdown (đọc 2 cột vs đọc đủ 6 cột)
 
 ```{python}
 import time
@@ -121,17 +191,14 @@ with tempfile.TemporaryDirectory() as tmp:
     slim_tbl = pa_parquet.read_table(pq_path, columns=["id", "source"])
     t_slim = (time.perf_counter() - t1) * 1000
 
-print(f"Đọc toàn bộ {full_tbl.num_columns} cột: {t_full:.2f} ms | RAM={full_tbl.nbytes / 1024:.1f} KB")
-print(f"Đọc chỉ 2 cột (projection): {t_slim:.2f} ms | RAM={slim_tbl.nbytes / 1024:.1f} KB")
+print(f"Đọc đủ {full_tbl.num_columns} cột: {t_full:.2f} ms | RAM={full_tbl.nbytes / 1024:.1f} KB")
+print(f"Đọc 2 cột (projection): {t_slim:.2f} ms | RAM={slim_tbl.nbytes / 1024:.1f} KB")
+print(f"Tỷ lệ giảm RAM: {100.0 * (1.0 - slim_tbl.nbytes / full_tbl.nbytes):.1f}%")
 ```
 
-::: {.callout-tip}
-Trên tập dữ liệu 100k+ dòng với cột `response` dài, reading-with-projection có thể giảm **90% I/O và RAM** vì PyArrow không hề giải nén các Column Chunk của `prompt`/`response`/`text`.
-:::
+**Điều cần quan sát:** Chỉ giữ `id` và `source` giảm hơn 96% bộ nhớ Arrow table trên tập mẫu (`104.3 KB` xuống `3.2 KB` trong lần đo CI) vì PyArrow không đọc và không giải nén 3 cột văn bản dài (`prompt`, `response`, `text`). Lưu ý rằng số `ms` ở lần đọc đầu tiên (`read_table` toàn bộ bảng) có thể chịu chi phí khởi tạo bộ nhớ/disk cache một lần (*cold-start*), nên khi benchmark tốc độ nghiêm túc cần chạy warmup trước.
 
-### 3.3 Benchmark 4 định dạng và trực quan hóa bằng `matplotlib`
-
-Bây giờ ta chạy hàm `benchmark_formats` từ `course_pipeline.formats` (so sánh JSONL, CSV, Parquet Zstd và Arrow IPC) và vẽ biểu đồ 2 bảng so sánh kích thước đĩa lẫn thời gian ghi/đọc:
+### 5.3 Benchmark 4 định dạng & trực quan hóa
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -157,7 +224,7 @@ fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.0))
 
 colors = ["#6c757d", "#adb5bd", "#0d6efd", "#198754"]
 bars = ax1.bar(formats, sizes, color=colors)
-ax1.set_title("Dung lượng đĩa theo định dạng (nhỏ hơn là tốt hơn)")
+ax1.set_title("Dung lượng đĩa theo định dạng (120 dòng)")
 ax1.set_ylabel("Kích thước (KB)")
 ax1.bar_label(bars, fmt="%.1f KB", padding=3, fontsize=8.5)
 ax1.set_ylim(0, max(sizes) * 1.18)
@@ -168,7 +235,7 @@ ax2.bar([i - w / 2 for i in x], write_ms, width=w, label="Write (ms)", color="#f
 ax2.bar([i + w / 2 for i in x], read_ms, width=w, label="Read (ms)", color="#20c997")
 ax2.set_xticks(list(x))
 ax2.set_xticklabels(formats)
-ax2.set_title("Thời gian Ghi vs Đọc (trên sample 120 dòng)")
+ax2.set_title("Thời gian Ghi vs Đọc (120 dòng, có thể dao động)")
 ax2.set_ylabel("Milliseconds (ms)")
 ax2.legend()
 
@@ -176,13 +243,9 @@ plt.tight_layout()
 plt.show()
 ```
 
-### 3.4 Streaming đọc JSONL theo batch cố định bộ nhớ
+**Điều cần quan sát:** `parquet_zstd` chỉ chiếm ~15% kích thước so với `jsonl` (`16.94 KB` so với `111.38 KB`). `arrow_ipc` giữ kích thước gần với dữ liệu thô (`105.58 KB`) vì không nén sâu mặc định, đổi lại thời gian đọc rất thấp nhờ không phải parse text hay giải nén mạnh.
 
-Khi cần chuyển một file JSONL khổng lồ (ví dụ 50 GB) sang nhiều shard Parquet mà không nạp hết vào RAM, ta đọc từng batch $B$ dòng bằng generator:
-
-$$
-\text{Peak RAM} = O(\text{batch\_size}) \quad \text{thay vì} \quad O(N_{\text{total}})
-$$
+### 5.4 Thực nghiệm streaming JSONL theo batch cố định
 
 ```{python}
 from course_pipeline.formats import stream_jsonl_in_batches
@@ -199,21 +262,49 @@ print("Tổng số bản ghi      :", sum(batch_sizes))
 print("3 ID đầu của batch 0 :", first_batch_ids)
 ```
 
+**Điều cần quan sát:** 120 bản ghi được tách thành `[32, 32, 32, 24]`. Tại mọi thời điểm trong vòng lặp, chỉ tối đa 32 đối tượng JSON được giữ trong bộ nhớ.
+
 ::: {.callout-warning}
-## Cạm bẫy & Anti-patterns trên Production
-- **Anti-pattern 1: Lưu dataset fine-tuning bằng CSV.** Ký tự xuống dòng trong code snippet hoặc hội thoại multi-turn sẽ làm gãy parser ở downstream. Luôn dùng **JSONL** (khi cần text) hoặc **Parquet** (cho storage/training).
-- **Anti-pattern 2: Lưu hàng triệu file Parquet nhỏ xíu (1–10 KB/file).** Mỗi file Parquet tốn overhead đọc Footer. Mục tiêu kích thước lý tưởng cho mỗi shard Parquet trên S3/GCS thường là **64 MB – 512 MB** (tương đương 1–2 Row Groups lớn).
-- **Anti-pattern 3: Commit file dữ liệu nặng lên Git.** Git không sinh ra để lưu nhị phân lớn; repo học tập chỉ giữ `data/sample/` (< 5 MB) và dùng workflow `lint-and-guard.yml` để chặn file quá cỡ.
+## Cạm bẫy thực tế & Cách phát hiện
+- **Lưu hội thoại đa lượt bằng CSV.** *Triệu chứng:* số dòng file tăng bất thường hoặc parser báo lỗi thiếu cột khi text chứa `\n` hoặc dấu ngoặc kép chưa escape. *Cách phát hiện:* kiểm tra `wc -l` so với số bản ghi thực đọc được từ `csv.DictReader`.
+- **Small files problem (quá nhiều shard Parquet nhỏ).** *Triệu chứng:* tốc độ quét S3/GCS chậm bất thường dù tổng dung lượng không lớn, CPU rảnh. *Nguyên nhân:* mỗi tệp tốn overhead đọc `Footer` và 1 HTTP GET. *Cách phát hiện:* đếm số file và tính kích thước trung bình mỗi shard; nếu thấp hơn vài chục MB nên compact lại theo lô lớn.
+- **Đọc toàn bộ file JSONL bằng `read_text()` rồi `splitlines()`.** *Triệu chứng:* RSS bộ nhớ tăng gấp nhiều lần kích thước tệp gốc. *Khắc phục:* dùng `stream_jsonl_in_batches()` hoặc engine streaming như DuckDB/Polars.
+- **Commit tệp nhị phân lớn vào Git.** *Cách phát hiện:* workflow `lint-and-guard.yml` quét `git ls-files` và fail CI nếu bất kỳ tệp được theo dõi nào vượt 5 MB.
 :::
 
-## 4. Bài tập thực hành phân tầng
+## 6. Bài tập thực hành
 
-1. **Cơ bản:** Chạy `uv run python labs/lab01_formats_benchmark.py` và đối chiếu kết quả dung lượng giữa `jsonl` và `parquet_zstd`.
-2. **Trung bình:** Viết thêm một đoạn code nhỏ so sánh 3 thuật toán nén `zstd`, `snappy`, `gzip` trên cột `text` của `raw_corpus.jsonl` để thấy sự đánh đổi giữa tốc độ và tỷ lệ nén.
-3. **Nâng cao:** Mở `src/course_pipeline/formats.py`, viết hàm `jsonl_to_sharded_parquet(jsonl_path, out_dir, shard_size=40)` sử dụng `stream_jsonl_in_batches` để xuất thành các file `part-000.parquet`, `part-001.parquet`... mà không bao giờ giữ quá 40 bản ghi trong RAM cùng lúc. Kiểm chứng bằng `uv run pytest tests/test_formats_and_analytics.py`.
+1. **★ Cơ bản:** Chạy `uv run python labs/lab01_formats_benchmark.py`. Ghi lại tỷ lệ nén (`ratio_vs_jsonl`) của `parquet_zstd` và đối chiếu với tỷ lệ tính được từ `ParquetFile.metadata`.
+   <details><summary>Gợi ý</summary>Cộng tổng `total_compressed_size` của tất cả column chunks trong `row_group(0)` và so sánh với kích thước tệp JSONL gốc; chênh lệch nhỏ đến từ phần `Footer` metadata.</details>
 
-## 5. Tóm tắt nhanh (Key Takeaways)
+2. **★★ Trung bình:** Viết một script tạm so sánh 3 codec nén được PyArrow hỗ trợ (`zstd`, `snappy`, `gzip`) trên bảng `raw_corpus.jsonl` (chạy 5 lần lặp lấy trung vị thời gian đọc/ghi sau 1 lần warmup để tránh nhiễu cold-start).
+   <details><summary>Gợi ý</summary>Thay tham số `compression="zstd" | "snappy" | "gzip"` trong `pa_parquet.write_table(table, path, compression=codec)` và dùng `statistics.median`.</details>
 
-- **JSONL** dùng cho ingest/append/streaming; **Parquet (Zstd)** dùng cho lưu trữ dài hạn & đọc chọn lọc cột; **Arrow IPC** dùng cho cache zero-copy siêu nhanh trong pipeline cục bộ.
-- **Projection & Predicate Pushdown** dựa trên Parquet Footer là lý do khiến phân tích dữ liệu cột nhanh hơn và nhẹ RAM hơn Pandas đọc text gấp nhiều lần.
-- Luôn xử lý dữ liệu thô quy mô lớn theo **streaming batch** để giữ bộ nhớ ổn định.
+3. **★★★ Nâng cao:** Trong `src/course_pipeline/formats.py`, cài đặt hàm `jsonl_to_sharded_parquet(jsonl_path, out_dir, shard_size=40) -> list[Path]` dùng `stream_jsonl_in_batches` để xuất thành `part-0000.parquet`, `part-0001.parquet`, ..., rồi xác nhận tổng số dòng đọc lại bằng `pa_parquet.read_table(out_dir)` khớp chính xác với JSONL gốc.
+   <details><summary>Gợi ý</summary>Với mỗi batch, dùng `pa.Table.from_pylist(batch)` rồi ghi bằng `pa_parquet.write_table(tbl, out_dir / f"part-{i:04d}.parquet", compression="zstd")`. Kiểm tra schema đồng nhất nếu batch đầu có trường null.</details>
+
+## 7. Câu hỏi tự kiểm tra
+
+1. Vì sao đặc tả Apache Parquet đặt `Footer` ở cuối tệp thay vì đầu tệp?
+2. Trên dữ liệu 120 dòng ở mục 5.1, vì sao tỷ lệ nén Zstd hiển thị cho cột `meta_tag` lại xấp xỉ `0.96x` (tức hơi *phình* thêm vài byte)?
+3. Khác biệt cốt lõi giữa **Projection Pushdown** và **Predicate Pushdown** là gì?
+4. Khi nào nên chọn **Arrow IPC** thay vì **Parquet (Zstd)**?
+5. Với tệp JSONL 20 GB và `batch_size=1024`, bộ nhớ RAM đỉnh của `stream_jsonl_in_batches` phụ thuộc vào đại lượng nào?
+
+<details><summary>Đáp án gợi ý</summary>
+1. Writer ghi tuần tự một lượt (*single-pass*) nên chỉ biết offset, kích thước nén và `min/max` của từng Row Group sau khi đã ghi xong toàn bộ dữ liệu.<br>
+2. Vì Dictionary Encoding đã nén cột cardinality thấp xuống còn 178 bytes trước khi qua Zstd; phần frame header của Zstd trên 178 bytes lớn hơn lượng byte tiết kiệm thêm được.<br>
+3. Projection Pushdown bỏ qua các **cột** không được yêu cầu; Predicate Pushdown bỏ qua các **Row Group/dòng** không thỏa điều kiện lọc `WHERE` nhờ thống kê `min/max`.<br>
+4. Dùng Arrow IPC cho cache trung gian cục bộ và trao đổi zero-copy tốc độ cao giữa tiến trình/công cụ trên cùng máy; dùng Parquet cho lưu trữ dài hạn trên đĩa hoặc cloud storage.<br>
+5. Phụ thuộc tuyến tính vào `batch_size` và kích thước trung bình một bản ghi, không phụ thuộc vào tổng dung lượng 20 GB của tệp.
+</details>
+
+## 8. Tài liệu tham khảo
+
+- ⭐ **Apache Parquet Format Specification** — Apache Software Foundation (`parquet-format`). Mô tả chi tiết bố cục `Row Group`, `Column Chunk`, `Data Page`, encoding và `Footer`.
+- ⭐ **Apache Arrow Columnar Format Specification** — Apache Software Foundation. Đặc tả bố cục bộ nhớ dạng cột và giao thức IPC zero-copy.
+- **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (Chương 3: Column-Oriented Storage).
+
+## 9. Góc tiếng Việt
+
+Văn bản tiếng Việt mã hóa UTF-8 tốn nhiều byte hơn ASCII (một ký tự có dấu đầy đủ như `ệ` chiếm **3 bytes**). Nhờ vậy, khi lưu corpus tiếng Việt dưới dạng JSONL thuần, dung lượng thường phình rõ rệt hơn so với văn bản tiếng Anh cùng số ký tự. Ngược lại, **Parquet + Zstd** xử lý chuỗi byte lặp lại rất hiệu quả trên văn bản UTF-8, giúp tỷ lệ nén của `prompt` và `response` tiếng Việt đạt mức cao tương đương hoặc hơn tiếng Anh.

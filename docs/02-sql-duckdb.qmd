@@ -1,62 +1,100 @@
 ---
 title: "Module 02 — SQL thực chiến trên LLM Logs với DuckDB"
-subtitle: "In-process OLAP, P95/P99 latency, Window Functions theo phiên chat và Hive Partitioning"
+subtitle: "In-process vectorized OLAP, phân vị P50/P95, Window Functions cho phiên chat và Hive Partition Pruning"
 ---
+
+> **Trình độ** cơ bản–trung cấp · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** SQL `SELECT/WHERE/GROUP BY`, [Module 01](01-formats-storage.qmd) · **Môi trường** CPU (Python 3.12, `duckdb`)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
-- Hiểu mô hình **In-Process OLAP** (vectorized columnar execution) của DuckDB và lý do nó thay thế được cả pipeline Spark/Postgres rườm rà ở quy mô vừa.
-- Thành thạo các kỹ thuật SQL phân tích LLM telemetry: `FILTER (WHERE ...)`, tính phân vị `quantile_cont` (P50/P95/P99), **CTE** và **Window Functions** (`ROW_NUMBER`, `SUM() OVER`, `LAG`).
-- Tổ chức dữ liệu log theo chuẩn **Hive-style Partitioning** (`event_date=YYYY-MM-DD`) và kiểm chứng **Partition Pruning** bằng `EXPLAIN`.
+- Phân biệt được kiến trúc **OLTP row-by-row** với **in-process vectorized OLAP** của DuckDB.
+- Viết được truy vấn tổng hợp một lượt bằng `FILTER (WHERE ...)` và hàm phân vị `quantile_cont` (P50/P95) để đánh giá tail latency của API LLM.
+- Thiết kế được **CTE + Window Functions** (`ROW_NUMBER`, `SUM() OVER`, `LAG`) với tie-breaker deterministic để theo dõi chi phí và khoảng cách lượt hỏi theo `session_id`.
+- Xuất dữ liệu log theo chuẩn **Hive-style Partitioning** (`event_date=YYYY-MM-DD`) và kiểm chứng trực tiếp **Partition Pruning** qua `EXPLAIN`.
 :::
 
-## 1. Tình huống thực tế: Con số "trung bình" dối trá
+## 1. Đặt vấn đề & Động lực kỹ thuật
 
-Dashboard vận hành LLM báo cáo: *"Latency trung bình tuần qua là `580 ms` — hệ thống ổn!"*. Nhưng đội CSKH lại nhận hàng loạt ticket phản ánh chatbot thường xuyên treo giữa cuộc trò chuyện và hóa đơn API tăng vọt gấp đôi ở một số phiên dài.
+Ở [Module 01](01-formats-storage.qmd), ta đã biết cách lưu trữ log dạng cột gọn nhẹ. Câu hỏi tiếp theo là: **phân tích log suy luận LLM như thế nào mà không cần dựng một server database riêng?**
 
-Khi soi sâu hơn vào log thô `llm_logs.jsonl`, bạn phát hiện hai điểm mù mà phép tính `AVG(latency_ms)` đơn thuần che giấu:
+Một tệp log API LLM (`llm_logs.jsonl`) điển hình chứa các trường `event_id`, `timestamp`, `event_date`, `user_id`, `session_id`, `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `status` và `cost_usd`. Khi chỉ nhìn vào các chỉ số gộp thô (`AVG(latency_ms)`, `SUM(cost_usd)`), hai hiện tượng vận hành quan trọng bị che khuất:
 
-1. **Đuôi phân phối (Tail Latency):** 15% request gặp `rate_limit` hoặc `timeout`, đẩy **P95 latency** lên vượt ngưỡng `1100 ms`.
-2. **Chi phí theo phiên (Multi-turn Context Blowup):** Ở cuộc hội thoại nhiều lượt, lịch sử chat được nhồi lại vào `prompt_tokens` ở mỗi lượt sau khiến chi phí tăng theo cấp số cộng hoặc cấp số nhân theo chiều dài phiên!
+1. **Đuôi phân phối (Tail Latency):** Một số nhỏ request gặp `timeout` hoặc `rate_limit` có thể kéo vọt phân vị P95/P99 trong khi giá trị trung bình vẫn trông bình thường.
+2. **Động học theo phiên (Multi-turn Session Dynamics):** Phép `GROUP BY session_id` làm mất thứ tự từng lượt hỏi; không thể tính chính xác khoảng thời gian giữa hai lượt liên tiếp (`gap_seconds`) hay tổng token tích lũy theo thời gian mà không dùng **Window Functions**.
 
-Để điều tra nhanh trên máy cá nhân chỉ với 1 file JSONL hoặc Parquet, **DuckDB** là vũ khí sắc bén nhất.
+## 2. Bản chất kỹ thuật: Vectorized OLAP, Window Frame & Hive Partitioning
 
-## 2. Bản chất kỹ thuật: In-Process OLAP & Window Functions
+### 2.1 OLTP vs In-Process Vectorized OLAP
 
-### 2.1 OLTP vs In-Process OLAP
+Các hệ OLTP truyền thống (như PostgreSQL) xử lý dữ liệu theo từng dòng (*tuple-at-a-time*) để tối ưu thao tác `INSERT/UPDATE/DELETE` đồng thời. Ngược lại, **DuckDB** (Raasveldt & Mühleisen, 2019) kế thừa mô hình **vectorized execution** của MonetDB/X100 (Boncz et al., 2005):
 
-| Khía cạnh | OLTP (Postgres / SQLite) | In-Process OLAP (DuckDB) |
-| --- | --- | --- |
-| **Cách lưu & xử lý** | Theo dòng (row-by-row) | Theo cột & **Vectorized Engine** (xử lý từng vector 2048 giá trị) |
-| **Cài đặt** | Thường cần server (trừ SQLite) | Thư viện Python (`import duckdb`), chạy thẳng trong process của bạn |
-| **Điểm mạnh** | Giao dịch ghi/cập nhật từng bản ghi nhanh | `SUM`, `AVG`, `quantile_cont`, `JOIN`, `WINDOW` trực tiếp trên JSONL/Parquet |
+- Mỗi toán tử xử lý theo từng **vector giá trị cùng cột** (kích thước mặc định trong DuckDB là **2048 giá trị**), vừa tận dụng CPU cache L1/L2 vừa giảm chi phí vòng lặp điều phối.
+- Chạy **nhúng trực tiếp trong tiến trình Python** (`import duckdb`), đọc thẳng JSONL hoặc Parquet từ đĩa mà không đòi hỏi bước nạp trước (*ETL-free exploratory SQL*).
 
-### 2.2 Giải phẫu Window Function cho bài toán Multi-turn Session
-
-Khác với `GROUP BY` nén nhiều dòng thành 1 dòng (làm mất thứ tự từng lượt hỏi), **Window Function** giữ nguyên mọi dòng nhưng nhìn được các dòng lân cận trong cùng một cửa sổ (`PARTITION BY session_id`):
+### 2.2 Giải phẫu Window Function cho bài toán phiên chat
 
 ```{mermaid}
 flowchart LR
-    Raw["llm_logs.jsonl<br/>(150 events)"] --> CTE1["CTE 1: ordered_turns<br/>ROW_NUMBER, SUM OVER, LAG"]
+    Raw["llm_logs.jsonl<br/>(150 events)"] --> CTE1["CTE 1: ordered_turns<br/>PARTITION BY session_id<br/>ORDER BY ts, event_id"]
     CTE1 --> CTE2["CTE 2: turn_gaps<br/>EPOCH(ts - prev_ts)"]
-    CTE2 --> Agg["GROUP BY session_id<br/>Turns, Max Cumulative Tokens, Avg Gap"]
+    CTE2 --> Agg["GROUP BY session_id<br/>turns, max cumulative_tokens, avg_gap"]
 ```
 
-Cú pháp frame chuẩn xác khi tính tổng tích lũy theo thời gian:
+Khi dùng Window Function theo chuỗi thời gian, cần chú ý 3 thành phần:
 
-```sql
-SUM(prompt_tokens + completion_tokens) OVER (
-    PARTITION BY session_id
-    ORDER BY CAST(timestamp AS TIMESTAMPTZ), event_id
-    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-) AS cumulative_tokens
+1. **`PARTITION BY session_id`**: chia bảng thành các cửa sổ độc lập theo từng phiên chat, không làm mất dòng.
+2. **`ORDER BY CAST(timestamp AS TIMESTAMPTZ), event_id`**: ép kiểu thời gian chuẩn ISO-8601 và gắn **cột tie-breaker** (`event_id`). Nếu hai sự kiện xảy ra ở cùng một giây, không có tie-breaker thì thứ tự `ROW_NUMBER()` và `LAG()` có thể không deterministic!
+3. **Frame clause tường minh**:
+   ```sql
+   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+   ```
+   Dùng `ROWS` thay vì `RANGE` mặc định để đảm bảo mỗi dòng tích lũy đúng đến vị trí hàng hiện tại (không gom gộp các dòng trùng timestamp).
+
+### 2.3 Tính tay nhanh một cửa sổ 3 lượt
+
+Giả sử phiên `sess_X` có 3 lượt hỏi:
+- Lượt 1 (`08:00:00`, `400` tokens): `turn_number=1`, `cumulative_tokens=400`, `prev_ts=NULL`, `gap_seconds=0.0`.
+- Lượt 2 (`08:04:00`, `650` tokens): `turn_number=2`, `cumulative_tokens=1050`, `gap_seconds=240.0`.
+- Lượt 3 (`08:10:00`, `500` tokens): `turn_number=3`, `cumulative_tokens=1550`, `gap_seconds=360.0`.
+
+Khi lấy `AVG(NULLIF(gap_seconds, 0.0))`, lượt 1 (không có lượt trước đó) bị đổi sang `NULL` nên bị bỏ qua khỏi mẫu số. Kết quả trung bình khoảng cách giữa các lượt là $(240 + 360) / 2 = 300.0\text{ s}$ (thay vì $(0 + 240 + 360)/3 = 200.0\text{ s}$ bị kéo lệch giả tạo bởi lượt mở đầu!).
+
+### 2.4 Hive-style Partitioning
+
+Lưu Parquet thành cấu trúc thư mục `logs_partitioned/event_date=YYYY-MM-DD/data_0.parquet` cho phép DuckDB đọc tên thư mục như một cột ảo (`hive_partitioning=true`). Khi có bộ lọc `WHERE event_date = '2026-12-19'`, bộ tối ưu lọc danh sách tệp **trước khi mở** (*partition pruning*).
+
+## 3. Giải phẫu mã nguồn (Code Walkthrough)
+
+Trong [analytics.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/analytics.py), hàm `write_partitioned_logs` và `summarize_by_model` minh họa rõ cách dùng DuckDB an toàn từ Python:
+
+```python
+# Trích từ src/course_pipeline/analytics.py
+def _read_expr(logs_path: Path) -> str:
+    """Return the appropriate DuckDB table reader expression for JSONL or Parquet."""
+    escaped = str(logs_path).replace("'", "''")
+    if logs_path.suffix.lower() == ".parquet":
+        return f"read_parquet('{escaped}')"
+    return f"read_json_auto('{escaped}')"
 ```
 
-> **Lưu ý quan trọng:** Luôn thêm cột tie-breaker (như `event_id`) sau `timestamp` trong `ORDER BY` để kết quả `ROW_NUMBER()` và `LAG()` luôn **deterministic** nếu hai sự kiện rơi vào cùng giây.
+```python
+# Trích từ src/course_pipeline/analytics.py
+query = f"""
+    COPY (
+        SELECT * FROM {source_expr}
+    ) TO '{escaped_out}'
+    (FORMAT PARQUET, PARTITION_BY (event_date), OVERWRITE_OR_IGNORE 1)
+"""
+```
 
-## 3. Thực hành từng bước với DuckDB SQL
+Chi tiết đáng lưu ý:
+- Escape dấu nháy đơn (`replace("'", "''")`) tránh vỡ cú pháp SQL nếu đường dẫn thư mục chứa dấu `'`.
+- `OVERWRITE_OR_IGNORE 1` giúp chạy lại thao tác xuất phân vùng không báo lỗi thư mục đã tồn tại (tuy nhiên trong pipeline production nghiêm ngặt, khi backfill một ngày cần **xóa riêng thư mục ngày đó rồi ghi lại** để bảo đảm tính idempotent nếu số file shard thay đổi!).
+- `quantile_cont(latency_ms, 0.95)` tính phân vị liên tục bằng nội suy tuyến tính.
 
-### 3.1 Truy vấn trực tiếp JSONL: Phân vị Latency & Breakdown lỗi theo Model
+## 4. Thực nghiệm chạy thật
+
+### 4.1 Truy vấn trực tiếp `llm_logs.jsonl` với `FILTER (WHERE ...)` và phân vị P50/P95
 
 ```{python}
 import duckdb
@@ -88,13 +126,16 @@ with duckdb.connect(":memory:") as conn:
 
 for r in rows:
     print(
-        f"{r['model']:<18} | req={r['requests']:>2} | 429={r['rate_limits']:>2}, timeout={r['timeouts']:>2} "
-        f"({r['error_rate_pct']:>5.2f}%) | P50={r['p50_ms']:>5.1f} ms | P95={r['p95_ms']:>6.1f} ms | "
+        f"{r['model']:<18} | req={r['requests']:>2} | 429={r['rate_limits']:>2}, "
+        f"timeout={r['timeouts']:>2} ({r['error_rate_pct']:>5.2f}%) | "
+        f"P50={r['p50_ms']:>5.1f} ms | P95={r['p95_ms']:>6.1f} ms | "
         f"cost=${r['total_cost_usd']:.4f}"
     )
 ```
 
-### 3.2 Trực quan hóa Chi phí vs P50/P95 Latency bằng `matplotlib`
+**Điều cần quan sát:** Mệnh đề `FILTER (WHERE ...)` đếm riêng số lỗi `rate_limit` (429) và `timeout` trong **một lần quét bảng duy nhất**. Đặc biệt chú ý `gpt-4o-mini` có `P50` thấp nhất nhưng `P95` lại cao nhất (`1440.5 ms` trên CI) do tập mẫu rơi đúng nhiều request `timeout` hơn ở model đó — minh chứng trực tiếp vì sao nhìn riêng P50 hoặc trung bình dễ bỏ sót đuôi độ trễ.
+
+### 4.2 Trực quan hóa P50/P95 Latency và Chi phí theo Model
 
 ```{python}
 import matplotlib.pyplot as plt
@@ -113,12 +154,12 @@ ax1.bar([i + w / 2 for i in x], p95s, width=w, label="P95 (tail)", color="#dc354
 ax1.set_xticks(list(x))
 ax1.set_xticklabels(models, rotation=10)
 ax1.set_ylabel("Latency (ms)")
-ax1.set_title("P50 vs P95 Latency theo Model")
+ax1.set_title("P50 vs P95 Latency theo Model (150 requests mẫu)")
 ax1.legend()
 
 bars = ax2.bar(models, costs, color=["#6f42c1", "#20c997", "#fd7e14"])
 ax2.set_ylabel("Tổng chi phí (USD)")
-ax2.set_title("Tổng chi phí API (150 requests mẫu)")
+ax2.set_title("Tổng chi phí API trên dữ liệu mẫu")
 ax2.bar_label(bars, fmt="$%.4f", padding=3, fontsize=8.5)
 ax2.set_ylim(0, max(costs) * 1.18)
 ax2.tick_params(axis="x", rotation=10)
@@ -127,7 +168,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-### 3.3 Phân tích phiên chat bằng Window Functions (`compute_session_metrics`)
+### 4.3 Top phiên hội thoại theo token tích lũy (CTE + Window Functions)
 
 ```{python}
 from course_pipeline.analytics import compute_session_metrics
@@ -142,9 +183,9 @@ for s in top_sessions:
     )
 ```
 
-### 3.4 Hive-style Partitioning & Kiểm chứng Partition Pruning
+**Điều cần quan sát:** Mọi phiên mẫu đều có `turns=3` diễn ra trong cùng ngày với `avg_gap_seconds` khoảng `249s`–`494s` (vài phút giữa mỗi lượt), nhờ hàm sinh dữ liệu đã neo cả 3 lượt cùng `day_offset`. Chi phí phiên không chỉ phụ thuộc `tokens` mà phụ thuộc rất mạnh vào model được gọi (`sess_0045` có 4,318 tokens nhưng rẻ hơn nhiều so với `sess_0033` có 4,471 tokens).
 
-Khi log tích tụ qua nhiều tháng, truy vấn lọc một ngày cụ thể (`WHERE event_date = '2026-12-19'`) sẽ quét toàn bộ dữ liệu nếu mọi thứ nằm trong 1 file. Chia thư mục theo khóa phân vùng `event_date=YYYY-MM-DD` cho phép DuckDB bỏ qua các thư mục ngày không liên quan:
+### 4.4 Xuất Hive-Partitioned Parquet & kiểm chứng `EXPLAIN` Partition Pruning
 
 ```{python}
 import tempfile
@@ -180,21 +221,45 @@ with tempfile.TemporaryDirectory() as tmp:
             print(plan_text)
 ```
 
+**Điều cần quan sát:** Trong kế hoạch vật lý do `EXPLAIN` in ra, nút `READ_PARQUET` hiển thị rõ **`File Filters: event_date = '2026-12-19'::DATE`** và **`Scanning Files: 1/7`** — đồng thời `Projections: cost_usd` cho thấy Projection Pushdown cũng đang hoạt động cùng lúc!
+
 ::: {.callout-warning}
-## Cạm bẫy & Anti-patterns trên Production
-- **Chỉ nhìn `AVG(latency_ms)`:** Đuôi phân phối P95/P99 mới phản ánh trải nghiệm thật của người dùng và các lỗi timeout ẩn.
-- **Over-partitioning (phân vùng quá nhỏ):** Partition theo `user_id` hoặc `session_id` tạo ra hàng trăm nghìn thư mục chứa mỗi thư mục 1 file vài KB — gây chậm thao tác `LIST` trên S3/GCS gấp nhiều lần. Chỉ nên partition theo cột có cardinality thấp/trung bình như `event_date` hoặc `model`.
-- **Không dùng `FILTER (WHERE ...)`:** Phải viết nhiều subquery rời rạc vừa dài dòng vừa khiến engine quét bảng nhiều lần.
+## Cạm bẫy thực tế & Cách phát hiện
+- **Đánh giá latency bằng trung bình (`AVG`).** *Cách phát hiện:* luôn in song song `P50`, `P95`, `P99` và tách riêng truy vấn cho `status = 'ok'` so với toàn bộ request.
+- **Tính `AVG(gap_seconds)` không dùng `NULLIF(gap_seconds, 0.0)`.** *Hậu quả:* lượt đầu mỗi phiên (`0.0s`) kéo giảm giá trị trung bình giả tạo.
+- **Over-partitioning (phân vùng theo `user_id` hoặc `session_id`).** *Triệu chứng:* sinh hàng trăm nghìn thư mục chứa 1 file nhỏ xíu. *Khắc phục:* chỉ phân vùng theo cột có cardinality thấp/vừa như `event_date`.
+- **Quên tie-breaker trong `ORDER BY` của Window Function.** *Cách phát hiện:* chạy cùng query 2 lần sau khi đảo thứ tự dòng đầu vào; nếu kết quả `LAG()`/`ROW_NUMBER()` thay đổi thì thiếu cột khóa phụ.
 :::
 
-## 4. Bài tập thực hành phân tầng
+## 5. Bài tập thực hành
 
-1. **Cơ bản:** Chạy `uv run python labs/lab02_duckdb_llm_logs.py` và đối chiếu chi phí giữa `claude-3-5-sonnet`, `llama-3.1-70b` và `gpt-4o-mini`.
-2. **Trung bình:** Dùng DuckDB viết truy vấn tìm **3 user_id** có tỷ lệ gặp lỗi (`status != 'ok'`) cao nhất (chỉ tính user có ít nhất 5 request).
-3. **Nâng cao:** Mở `src/course_pipeline/analytics.py`, mở rộng hàm `summarize_by_model` để trả thêm `p50_latency_ms` và `avg_tokens_per_req`, sau đó chạy `uv run pytest tests/test_formats_and_analytics.py` để đảm bảo không phá vỡ hợp đồng cũ.
+1. **★ Cơ bản:** Chạy `uv run python labs/lab02_duckdb_llm_logs.py` và xác nhận tổng `requests` của 3 model bằng đúng `150`.
+   <details><summary>Gợi ý</summary>Cộng cột `reqs=` của `claude-3-5-sonnet`, `llama-3.1-70b` và `gpt-4o-mini`.</details>
 
-## 5. Tóm tắt nhanh (Key Takeaways)
+2. **★★ Trung bình:** Viết truy vấn DuckDB tìm top 5 `user_id` có tỷ lệ lỗi (`status != 'ok'`) cao nhất trong số các user có tối thiểu 6 request.
+   <details><summary>Gợi ý</summary>Dùng `GROUP BY user_id HAVING COUNT(*) >= 6` và `COUNT(*) FILTER (WHERE status != 'ok')`.</details>
 
-- **DuckDB** cho phép phân tích trực tiếp JSONL/Parquet với tốc độ OLAP ngay trong Python mà không cần cài server DB.
-- Bộ ba **CTE + Window Functions + `FILTER (WHERE ...)`** giải quyết gọn các bài toán multi-turn session và tính phân vị P95/P99.
-- **Hive Partitioning theo `event_date`** giúp query pruning và backfill từng ngày cực kỳ sạch sẽ.
+3. **★★★ Nâng cao:** Sửa tạm câu lệnh `EXPLAIN` ở mục 4.4 để lọc theo hàm `WHERE CAST(event_date AS VARCHAR) LIKE '2026-12-19%'` và quan sát xem `Scanning Files` còn là `1/7` hay biến thành `7/7`. Giải thích hiện tượng *non-sargable predicate*.
+   <details><summary>Gợi ý</summary>Bọc cột phân vùng trong hàm chuyển đổi/regex khiến bộ tối ưu không đẩy bộ lọc xuống danh sách tệp được, buộc đọc cả 7 phân vùng.</details>
+
+## 6. Câu hỏi tự kiểm tra
+
+1. Vectorized execution trong DuckDB khác mô hình tuple-at-a-time của hệ OLTP ở điểm nào?
+2. Vì sao cần đặt `event_id` làm cột tie-breaker sau `timestamp` trong `ORDER BY` của Window Function?
+3. Trong hàm `compute_session_metrics`, vì sao ta dùng `AVG(NULLIF(gap_seconds, 0.0))`?
+4. Hai tối ưu hóa nào hiển thị đồng thời tại nút `READ_PARQUET` trong `EXPLAIN` ở mục 4.4?
+5. Điều gì xảy ra với `Scanning Files` nếu bạn lọc ngày bằng `WHERE EXTRACT(DAY FROM event_date) = 19`?
+
+<details><summary>Đáp án gợi ý</summary>
+1. Mỗi toán tử xử lý theo từng vector cùng cột (mặc định 2048 giá trị trong DuckDB) thay vì từng dòng, tối ưu CPU cache và giảm overhead vòng lặp.<br>
+2. Khi hai sự kiện trùng timestamp, không có tie-breaker thì thứ tự không xác định (non-deterministic), làm sai lệch `ROW_NUMBER()` và `LAG()`.<br>
+3. Để loại giá trị `0.0` nhân tạo của lượt đầu tiên (vì `prev_ts` là `NULL`), tránh kéo thấp thời gian nghỉ trung bình giữa các lượt.<br>
+4. **Partition Pruning** (`Scanning Files: 1/7`) và **Projection Pushdown** (`Projections: cost_usd`).<br>
+5. Bộ lọc bọc hàm thường làm mất khả năng partition pruning (trừ khi engine có rewrite đặc biệt), buộc quét nhiều hoặc toàn bộ file.
+</details>
+
+## 7. Tài liệu tham khảo
+
+- ⭐ **Raasveldt, M. & Mühleisen, H. (2019).** *DuckDB: an Embeddable Analytical Database*. Proceedings of ACM SIGMOD.
+- ⭐ **Boncz, P., Zukowski, M. & Nes, N. (2005).** *MonetDB/X100: Hyper-Pipelining Query Execution*. CIDR (nền tảng vectorized execution).
+- **DuckDB Documentation** — Partitioning & `read_parquet` (`hive_partitioning`).
