@@ -54,7 +54,7 @@ Ba tối ưu hóa quan trọng mà optimizer của Polars áp dụng tự độn
 
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [`src/course_pipeline/transform.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/transform.py), toàn bộ logic làm sạch (bao gồm chuẩn hóa Unicode NFC cho tiếng Việt) được gói gọn thành một `pl.LazyFrame` thuần túy, chưa đụng tới đĩa cho tới khi caller gọi `.collect()`:
+Trong [`src/course_pipeline/transform.py`](https://github.com/tuandung222/llm-data-engineering-foundations-winter-2026/blob/main/src/course_pipeline/transform.py), toàn bộ logic làm sạch (bao gồm chuẩn hóa Unicode NFC cho tiếng Việt) được gói gọn thành một `pl.LazyFrame` thuần túy, chưa đụng tới đĩa cho tới khi caller gọi `.collect()`:
 
 ```python
 # Trích từ src/course_pipeline/transform.py

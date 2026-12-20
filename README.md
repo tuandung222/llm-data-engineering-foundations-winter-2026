@@ -2,8 +2,8 @@
 
 Repo bài giảng **local-first**, viết bằng **Quarto** + **Python (`uv`)**, tự động kiểm thử code thực hành, chạy demo data pipeline định kỳ và xuất bản lên **GitHub Pages** bằng **GitHub Actions** (không cần GPU hay tài khoản cloud trả phí).
 
-- **Trang bài giảng trực tuyến:** https://tuandung222.github.io/llm-data-engineering-foundations/
-- **Mã nguồn:** https://github.com/tuandung222/llm-data-engineering-foundations
+- **Trang bài giảng trực tuyến:** https://tuandung222.github.io/llm-data-engineering-foundations-winter-2026/
+- **Mã nguồn:** https://github.com/tuandung222/llm-data-engineering-foundations-winter-2026
 
 ## Nội dung 8 Module
 
@@ -21,7 +21,7 @@ Repo bài giảng **local-first**, viết bằng **Quarto** + **Python (`uv`)**,
 ## Cấu trúc thư mục
 
 ```text
-llm-data-engineering-foundations/
+llm-data-engineering-foundations-winter-2026/
 ├── .github/workflows/          # Deploy Pages, test labs, daily cron pipeline, lint & size guard
 ├── .devcontainer/              # Cấu hình GitHub Codespaces (Python 3.12 + uv + Quarto)
 ├── docs/                       # 8 bài giảng Quarto (.qmd) có code Python chạy thật

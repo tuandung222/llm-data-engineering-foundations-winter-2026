@@ -65,7 +65,7 @@ Lưu Parquet thành cấu trúc thư mục `logs_partitioned/event_date=YYYY-MM-
 
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [`src/course_pipeline/analytics.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/analytics.py), hàm `write_partitioned_logs`, `compute_session_metrics` và `summarize_by_model` minh họa cách dùng DuckDB an toàn từ Python:
+Trong [`src/course_pipeline/analytics.py`](https://github.com/tuandung222/llm-data-engineering-foundations-winter-2026/blob/main/src/course_pipeline/analytics.py), hàm `write_partitioned_logs`, `compute_session_metrics` và `summarize_by_model` minh họa cách dùng DuckDB an toàn từ Python:
 
 ```python
 # Trích từ src/course_pipeline/analytics.py

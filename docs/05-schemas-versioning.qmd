@@ -56,7 +56,7 @@ flowchart LR
 
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [`src/course_pipeline/schemas.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/schemas.py), ràng buộc dữ liệu được tách rõ thành 3 mô hình Pydantic v2 (và `write_manifest` ghi nguyên tử qua `atomic_write_text`):
+Trong [`src/course_pipeline/schemas.py`](https://github.com/tuandung222/llm-data-engineering-foundations-winter-2026/blob/main/src/course_pipeline/schemas.py), ràng buộc dữ liệu được tách rõ thành 3 mô hình Pydantic v2 (và `write_manifest` ghi nguyên tử qua `atomic_write_text`):
 
 ```python
 # Trích từ src/course_pipeline/schemas.py

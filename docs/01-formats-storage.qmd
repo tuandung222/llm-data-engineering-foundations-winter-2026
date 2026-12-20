@@ -94,7 +94,7 @@ Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân 
 
 ## 4. Giải phẫu mã nguồn (Code Walkthrough)
 
-Mô-đun [`src/course_pipeline/formats.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/formats.py) cung cấp hai khối chức năng chính: benchmark 4 định dạng bằng PyArrow (trung vị 5 lần lặp sau 1 lần warmup, serialize từ cùng `pa.Table` trong RAM và đọc Arrow IPC qua `pa.memory_map`) và đọc streaming JSONL theo batch cố định.
+Mô-đun [`src/course_pipeline/formats.py`](https://github.com/tuandung222/llm-data-engineering-foundations-winter-2026/blob/main/src/course_pipeline/formats.py) cung cấp hai khối chức năng chính: benchmark 4 định dạng bằng PyArrow (trung vị 5 lần lặp sau 1 lần warmup, serialize từ cùng `pa.Table` trong RAM và đọc Arrow IPC qua `pa.memory_map`) và đọc streaming JSONL theo batch cố định.
 
 ```python
 # Trích từ src/course_pipeline/formats.py

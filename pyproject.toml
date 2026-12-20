@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "llm-data-engineering-foundations"
+name = "llm-data-engineering-foundations-winter-2026"
 version = "0.1.0"
 authors = [{ name = "tuandung222" }]
 description = "Bài giảng tiếng Việt về nền tảng Data Engineering cho NLP/LLM Data Scientist (local-first, Quarto + GitHub Actions)"
