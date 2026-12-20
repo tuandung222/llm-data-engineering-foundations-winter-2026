@@ -1,0 +1,225 @@
+---
+title: "Module 05 — Data Quality, Schema Validation & Versioning"
+subtitle: "Hợp đồng dữ liệu với Pydantic v2, mẫu Dead-Letter Queue (DLQ), SHA-256 và Dataset Manifest"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu tư duy **Data Contract** (hợp đồng dữ liệu giữa bước tiền xử lý và bước huấn luyện LLM).
+- Sử dụng **Pydantic v2** (`field_validator`, `model_validator`, `Literal`) để xác thực cấu trúc SFT đa lượt nhanh nhờ lõi Rust `pydantic-core`.
+- Áp dụng mẫu **Quarantine / Dead-Letter Queue (DLQ)**: tách bản ghi lỗi kèm lý do rõ ràng thay vì làm sập toàn bộ pipeline.
+- Xây dựng **Dataset Manifest** gắn mã băm **SHA-256** và **Data Lineage** để bảo đảm khả năng tái lập và phát hiện giả mạo dữ liệu.
+:::
+
+## 1. Tình huống thực tế: Đốt 12 giờ GPU vì một thay đổi cấu trúc âm thầm
+
+Một kỹ sư khác sửa parser nguồn dữ liệu hội thoại ở upstream: trường `response` đôi khi trả về chuỗi toàn khoảng trắng `"   \n  "`, hoặc một số bản ghi chỉ có 2 lượt `user` liên tiếp mà không có lượt `assistant`. Vì script training đọc file JSON/Parquet thô không có bước kiểm tra hợp đồng dữ liệu:
+
+- Job huấn luyện GPU 8×A100 chạy suốt 12 tiếng không báo lỗi syntax.
+- Cuối buổi, mô hình sinh ra câu trả lời trống rỗng hoặc nhại lại câu hỏi của người dùng!
+- Tệ hơn nữa, không ai biết chính xác bộ dữ liệu ngày hôm đó khác gì bộ ngày hôm qua vì file vẫn mang tên `train_final.parquet`.
+
+Giải pháp nằm ở hai lớp phòng thủ: **Schema Contract (Pydantic v2)** và **Cryptographic Manifest (SHA-256)**.
+
+## 2. Bản chất kỹ thuật: Data Contract, DLQ & Lineage
+
+### 2.1 Fail-Fast toàn cục vs Quarantine (Dead-Letter Queue)
+
+```{mermaid}
+flowchart LR
+    Cand["Candidate SFT Records"] --> Val["Pydantic v2 Validator<br/>(ChatMessage & SFTExample)"]
+    Val -->|"Hợp lệ"| Out["sft_dataset.parquet"]
+    Val -->|"Không hợp lệ"| DLQ["Quarantine / DLQ<br/>(id + danh sách lỗi cụ thể)"]
+    Out --> Hash["Streaming SHA-256"]
+    Hash --> Man["manifest.json<br/>version, parent_sources, stats"]
+    DLQ --> Gate["Quality Gate<br/>(ví dụ: rejected_rate < 5%)"]
+```
+
+- **Fail-Fast toàn cục (`raise` ngay ở dòng lỗi đầu tiên):** Hợp lý nếu đó là file cấu hình hệ thống. Nhưng với 1 triệu dòng dữ liệu crawl, chỉ 3 dòng bị lỗi mà làm sập job ở phút thứ 50 là rất tốn kém.
+- **Quarantine / DLQ + Quality Gate:** Tách các dòng vi phạm schema ra danh sách riêng kèm thông báo lỗi để đội ngũ DS rà soát sau, đồng thời đặt ngưỡng cảnh báo (ví dụ nếu > 5% bị từ chối thì mới chặn pipeline).
+
+### 2.2 Versioning dữ liệu: Manifest + SHA-256 vs DVC / HF Hub
+
+| Công cụ / Cách tiếp cận | Cơ chế định danh phiên bản | Phù hợp khi nào? |
+| --- | --- | --- |
+| **Manifest JSON + SHA-256** (trong khóa học) | Tính `sha256(parquet_bytes)` + lưu `parent_sources` và `stats` | Nhẹ, không phụ thuộc tool ngoài, kiểm chứng toàn vẹn từng byte tức thì |
+| **DVC (Data Version Control)** | Lưu pointer `.dvc` (MD5/hash) trong Git, đẩy file thật lên S3/GCS | Team cần đồng bộ file nhị phân lớn gắn chặt với nhánh Git |
+| **Hugging Face Datasets Hub** | Git LFS + Commit SHA cho Parquet shards | Chia sẻ dataset chuẩn cộng đồng, tải streaming trực tiếp vào `datasets` |
+| **LakeFS / Apache Iceberg** | Snapshot bảng theo transaction ở quy mô Data Lake | Doanh nghiệp quản lý bảng dữ liệu hàng chục TB nhiều người cùng ghi |
+
+## 3. Thực hành từng bước với Pydantic v2 & SHA-256
+
+### 3.1 Kiểm thử Data Contract trước 5 dạng bản ghi lỗi thực tế
+
+Hãy xem `SFTExample` và `ChatMessage` trong `course_pipeline.schemas` xử lý 1 mẫu chuẩn cùng 5 mẫu lỗi thường gặp ngoài đời:
+
+```{python}
+from course_pipeline.schemas import validate_sft_records
+
+candidates = [
+    {
+        "id": "sft_valid_01",
+        "source": "community_vi",
+        "language": "vi",
+        "messages": [
+            {"role": "user", "content": "  Parquet khác gì JSONL?  "},
+            {"role": "assistant", "content": "Parquet lưu theo cột và nén Zstd rất gọn."},
+        ],
+        "token_estimate": 24,
+    },
+    {
+        "id": "err_blank_content",
+        "source": "web_crawl",
+        "language": "vi",
+        "messages": [
+            {"role": "user", "content": "   \n\t  "},
+            {"role": "assistant", "content": "Nội dung trả lời"},
+        ],
+        "token_estimate": 10,
+    },
+    {
+        "id": "err_missing_assistant",
+        "source": "web_crawl",
+        "language": "en",
+        "messages": [
+            {"role": "user", "content": "Question 1"},
+            {"role": "user", "content": "Question 2 without reply"},
+        ],
+        "token_estimate": 12,
+    },
+    {
+        "id": "err_bad_role",
+        "source": "forum",
+        "language": "en",
+        "messages": [
+            {"role": "moderator", "content": "Invalid role name"},
+            {"role": "assistant", "content": "Reply"},
+        ],
+        "token_estimate": 8,
+    },
+    {
+        "id": "err_bad_lang",
+        "source": "forum",
+        "language": "fr",
+        "messages": [
+            {"role": "user", "content": "Bonjour"},
+            {"role": "assistant", "content": "Salut"},
+        ],
+        "token_estimate": 4,
+    },
+    {
+        "id": "err_zero_tokens",
+        "source": "forum",
+        "language": "en",
+        "messages": [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+        ],
+        "token_estimate": 0,
+    },
+]
+
+valid, rejected = validate_sft_records(candidates)
+print(f"Hợp lệ: {len(valid)} | Đưa vào DLQ: {len(rejected)}\n")
+print("Nội dung hợp lệ sau khi strip whitespace:", valid[0].model_dump())
+print("\nChi tiết các bản ghi bị từ chối trong DLQ:")
+for bad in rejected:
+    print(f"  - {bad['id']:<22}: {bad['errors']}")
+```
+
+### 3.2 Xác thực toàn bộ tập đã Curate & Demo phát hiện thay đổi dữ liệu (Tamper Detection)
+
+Khi xuất `sft_dataset.parquet` và `manifest.json`, chỉ cần **1 byte** trong file Parquet bị thay đổi âm thầm (do lỗi đĩa, ghi đè nhầm hoặc tải lỗi từ mạng), bước kiểm chứng SHA-256 sẽ phát hiện ngay lập tức:
+
+```{python}
+import json
+import math
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+import polars as pl
+
+from course_pipeline.curation import curate_corpus
+from course_pipeline.sample_data import get_sample_data_dir
+from course_pipeline.schemas import DatasetManifest, compute_file_sha256, write_manifest
+
+data_dir = get_sample_data_dir()
+raw = [json.loads(l) for l in (data_dir / "raw_corpus.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+evl = [json.loads(l) for l in (data_dir / "eval_benchmark.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+curated, c_stats = curate_corpus(raw, [f"{r['question']} {r['answer']}" for r in evl])
+
+sft_candidates = [
+    {
+        "id": r["id"],
+        "source": r["source"],
+        "language": "vi" if r["source"] in {"community_vi", "support_chat"} else "en",
+        "messages": [
+            {"role": "user", "content": r["prompt"]},
+            {"role": "assistant", "content": r["response"]},
+        ],
+        "token_estimate": max(1, math.ceil(len(r["text"].split()) * 1.35)),
+    }
+    for r in curated
+]
+valid_sft, rejected_sft = validate_sft_records(sft_candidates)
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_dir = Path(tmp)
+    pq_path = tmp_dir / "sft_dataset.parquet"
+    df = pl.DataFrame(
+        [
+            {
+                "id": ex.id,
+                "source": ex.source,
+                "language": ex.language,
+                "messages_json": json.dumps([m.model_dump() for m in ex.messages], ensure_ascii=False),
+                "token_estimate": ex.token_estimate,
+            }
+            for ex in valid_sft
+        ]
+    )
+    df.write_parquet(pq_path)
+
+    original_sha = compute_file_sha256(pq_path)
+    manifest = DatasetManifest(
+        dataset_name="sft_bilingual_sample",
+        version="v20261219",
+        run_date="2026-12-19",
+        created_at=datetime.now(UTC).isoformat(),
+        row_count=df.height,
+        content_sha256=original_sha,
+        parent_sources=["raw_corpus.jsonl", "eval_benchmark.jsonl"],
+        stats={"retention_rate_pct": c_stats["retention_rate_pct"], "rejected": len(rejected_sft)},
+    )
+    manifest_path = write_manifest(manifest, tmp_dir / "manifest.json")
+    print("Manifest đã ghi:")
+    print(manifest_path.read_text(encoding="utf-8"))
+
+    # Giả lập file bị sửa 1 byte ngoài ý muốn
+    raw_bytes = bytearray(pq_path.read_bytes())
+    raw_bytes[-1] ^= 0x01
+    pq_path.write_bytes(bytes(raw_bytes))
+    tampered_sha = compute_file_sha256(pq_path)
+    print("Khớp SHA-256 trước khi sửa:", original_sha == manifest.content_sha256)
+    print("Khớp SHA-256 sau khi sửa 1 byte:", tampered_sha == manifest.content_sha256)
+```
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns trên Production
+- **Đặt tên file kiểu `dataset_v2_final_fixed.parquet`:** Không có checksum và lineage thì sau 2 tuần chính tác giả cũng không nhớ file đó được tạo từ snapshot nào của raw corpus.
+- **Nuốt `ValidationError` không log:** Bỏ qua dòng lỗi mà không đếm vào metrics khiến một bug parser làm mất 80% dữ liệu nhưng pipeline vẫn báo thành công màu xanh!
+- **Hash cả file bằng `read_bytes()` cho file 20 GB:** Gây tràn RAM. Hàm `compute_file_sha256()` trong khóa học đọc theo khối `64 KB` nên tính hash cho file hàng chục GB với RAM cố định vài MB.
+:::
+
+## 4. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Đọc kỹ `src/course_pipeline/schemas.py` và chạy `uv run pytest tests/test_schemas_and_orchestrator.py`.
+2. **Trung bình:** Mở rộng `SFTExample` để kiểm tra thêm điều kiện `token_estimate <= 8192` và không cho phép tin nhắn cuối cùng trong `messages` có `role == "user"` (mọi cuộc hội thoại SFT phải kết thúc bằng câu trả lời của `assistant`).
+3. **Nâng cao:** Viết thêm hàm `verify_dataset_against_manifest(parquet_path, manifest_path) -> bool` kiểm tra cả `row_count` lẫn `content_sha256` trước khi cho phép nạp vào bước training.
+
+## 5. Tóm tắt nhanh (Key Takeaways)
+
+- **Pydantic v2** biến các giả định ngầm về cấu trúc hội thoại thành Data Contract rõ ràng, tốc độ cao.
+- Mẫu **DLQ + Quality Gate** giúp pipeline vừa bền vững trước dữ liệu bẩn vừa không bỏ sót lỗi hệ thống.
+- **DatasetManifest + streaming SHA-256** là nền tảng tối thiểu cho Data Lineage và tái lập thí nghiệm ML.

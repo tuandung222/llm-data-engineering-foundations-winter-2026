@@ -1,0 +1,100 @@
+---
+title: "Module 04 & 05 — Data Curation & Data Contracts cho LLM"
+subtitle: "Phễu chi phí tăng dần, toán học MinHash LSH, Contamination, PII & Pydantic DLQ"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    incremental: true
+    transition: fade
+---
+
+## 1. Tại sao không thể train thẳng trên Raw Corpus?
+
+- Trùng lặp làm mô hình học vẹt và đốt chi phí GPU vô ích.
+- Rác web crawl (boilerplate, ký tự trang trí) kéo tụt chất lượng sinh văn bản.
+- **Data contamination** tạo điểm benchmark cao giả tạo.
+- **PII** (email, SĐT, API key, CCCD) gây rủi ro rò rỉ thông tin nhạy cảm.
+
+## 2. Nguyên tắc xếp phễu: Rẻ trước — Đắt sau
+
+```{mermaid}
+flowchart TD
+    A["Raw Corpus (120)"] --> B["1. Heuristic Filter — O(n)"]
+    B --> C["2. Exact Dedup SHA-256 — O(n)"]
+    C --> D["3. Near-Dedup MinHash LSH"]
+    D --> E["4. Contamination Check (5-gram)"]
+    E --> F["5. PII Redaction -> Clean SFT (67)"]
+```
+
+::: {.notes}
+Luôn loại bỏ rác ngắn và bản sao y hệt trước khi đưa vào MinHash LSH để giảm đáng kể chi phí CPU và số lượng va chạm nhiễu.
+:::
+
+## 3. Heuristic Quality Filter & Bẫy tiếng Việt
+
+- Kiểm tra `min_chars`, `max_chars`, `min_words`.
+- Kiểm tra `max_symbol_ratio` (tránh rác `###$$$%%%`).
+- Kiểm tra `max_duplicate_line_ratio` (tránh spam lặp dòng).
+- **Cẩn thận:** Không dùng bộ lọc ASCII-only của tiếng Anh kẻo xóa nhầm toàn bộ dấu tiếng Việt!
+
+## 4. Exact Dedup vs Near-Dedup (MinHash LSH)
+
+| Phương pháp | Cơ chế | Bắt được | Chi phí |
+| --- | --- | --- | --- |
+| **Exact** | SHA-256 sau lowercase + gộp khoảng trắng | Bản copy 100% | `O(n)` cực nhẹ |
+| **Near** | MinHash (k-shingles) + LSH Banding | Bản chỉnh sửa vài từ / đổi tiêu đề | Gần tuyến tính (tránh `O(n^2)`) |
+
+## 5. Toán học MinHash & Đường cong chữ S của LSH
+
+- Độ tương đồng tập shingle: $J(A, B) = \frac{|A \cap B|}{|A \cup B|}$
+- Định lý MinHash: $\Pr[h_{\min}(A) = h_{\min}(B)] = J(A, B)$
+- Chia chữ ký $m = b \times r$ thành $b$ dải ($r$ hàng/dải):
+
+$$
+P(\text{candidate match} \mid s) = 1 - \left(1 - s^r\right)^b
+$$
+
+- Đường cong chữ S chuyển gắt quanh ngưỡng $t \approx (1/b)^{1/r}$ -> chọn lọc hiệu quả các cặp tương đồng cao.
+
+## 6. Chống Data Contamination (Ngăn lộ đề Eval)
+
+- Chuẩn hóa tập câu hỏi & đáp án từ `eval_benchmark.jsonl`.
+- Tạo tập **word 5-grams** (hoặc 8-grams với corpus lớn).
+- Loại bỏ mọi bản ghi train có ít nhất 1 `n-gram` giao với tập eval.
+- Bảo đảm điểm benchmark phản ánh năng lực tổng quát thật.
+
+## 7. Che giấu PII theo thứ tự Regex an toàn
+
+```python
+from course_pipeline.curation import redact_pii
+
+text = "Email user42@example.com, SĐT 0912345678, Key sk-demo1234567890abcdef"
+clean, counts = redact_pii(text)
+```
+
+- Đặt biên số `(?<!\d)...(?!\d)` để CCCD 12 chữ số không bị cắt nhầm thành SĐT 10 số.
+- Production: kết hợp **Regex + NER / Presidio + Sampling Audit**.
+
+## 8. Data Contract với Pydantic v2 & Mẫu DLQ
+
+- Định nghĩa schema chặt (`ChatMessage`, `SFTExample`):
+  - Cấm chuỗi toàn khoảng trắng (`strip()`).
+  - Bắt buộc có cả lượt `user` và `assistant`.
+  - Kiểm tra `language in {"vi", "en"}` và `token_estimate > 0`.
+- Bản ghi lỗi không làm sập toàn bộ job -> đẩy vào **Dead-Letter Queue (DLQ)** kèm lý do.
+
+## 9. Dataset Manifest & Phát hiện giả mạo (SHA-256)
+
+- Ghi nhận `DatasetManifest`: `version`, `run_date`, `row_count`, `parent_sources`, `stats`, **`content_sha256`**.
+- Tính hash theo streaming `64 KB` chunks -> không tốn RAM cho file lớn.
+- Thay đổi chỉ **1 byte** trong file Parquet sẽ làm sai lệch ngay SHA-256.
+
+## 10. Thực hành & Kiểm chứng
+
+```bash
+uv run python labs/lab04_curation_pipeline.py
+uv run pytest tests/test_curation.py tests/test_schemas_and_orchestrator.py
+```
+
+- Đọc đầy đủ tại `docs/04-llm-curation.qmd` và `docs/05-schemas-versioning.qmd`.

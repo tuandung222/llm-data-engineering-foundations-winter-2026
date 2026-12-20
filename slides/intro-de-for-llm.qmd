@@ -1,0 +1,122 @@
+---
+title: "Data Engineering thực chiến cho NLP/LLM Data Scientist"
+subtitle: "Động lực, ranh giới trách nhiệm, cấu trúc Parquet và stack Local-First"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    incremental: true
+    transition: fade
+---
+
+## 1. Câu hỏi mở đầu
+
+> Một NLP/LLM Data Scientist có cần biết Data Engineering không?
+
+- **Câu trả lời ngắn:** Rất nên — thậm chí gần như bắt buộc ở mức cơ bản đến khá.
+- Chất lượng **pre-training, SFT và RAG** bị chặn trần bởi chất lượng & tính cập nhật của dữ liệu.
+- 70–80% thời gian làm dự án LLM thực tế là xử lý, lọc, đối chiếu và đồng bộ dữ liệu.
+
+::: {.notes}
+Hỏi cả lớp xem ai từng gặp tình trạng `pandas.read_json()` làm treo máy hoặc train xong mới phát hiện trùng lặp / rò rỉ dữ liệu eval.
+:::
+
+## 2. Bốn sự cố kinh điển khi thiếu nền tảng DE
+
+1. **OOM ở 16 GB RAM:** Nạp file JSONL hàng chục GB trực tiếp bằng Pandas.
+2. **Ảo giác "latency trung bình tốt":** Bỏ qua P95/P99 khiến 5–10% người dùng bị timeout.
+3. **Điểm eval ảo & rò rỉ PII:** Không khử trùng lặp, không lọc contamination và không che email/SĐT.
+4. **RAG "kiến thức ma":** Tài liệu nguồn đã bị xóa nhưng chunk cũ vẫn nằm trong Vector DB.
+
+## 3. Ranh giới: Học gì vs Để team DE/Platform làm?
+
+| Nên làm chủ (Core DS/DE) | Có thể để team DE/Platform lo |
+| --- | --- |
+| Parquet, Arrow IPC, JSONL streaming | Vận hành cụm Kafka / Spark nhiều node |
+| DuckDB SQL, Window Functions, Partitioning | Thiết kế Data Lakehouse toàn công ty |
+| Polars Lazy API (500 MB – 50 GB) | Quản trị IAM / Governance phức tạp |
+| Curation LLM, Pydantic contract, RAG sync | Hạ tầng Multi-region Vector DB |
+
+::: {.notes}
+Nhấn mạnh mục tiêu không phải biến Data Scientist thành Platform Engineer, mà giúp DS tự chủ ở vòng lặp thí nghiệm và bàn giao pipeline sạch lên production.
+:::
+
+## 4. Kiến trúc Local-First của khóa học
+
+```{mermaid}
+flowchart LR
+    Raw["Raw JSONL & Markdown"] --> PyArrow["PyArrow & Parquet (Zstd)"]
+    Raw --> DuckDB["DuckDB SQL + Vector FLOAT[]"]
+    Raw --> Polars["Polars Lazy API"]
+    Polars --> Curate["Curation & Pydantic v2"]
+    Curate --> CI["GitHub Actions + Pages"]
+    DuckDB --> CI
+```
+
+- Chạy thuần CPU trên laptop và GitHub Actions runner miễn phí.
+- Không cần GPU, không cần tài khoản AWS/GCP để học và kiểm chứng.
+
+## 5. Tại sao chọn đúng định dạng lưu trữ lại quan trọng?
+
+- **CSV:** Vỡ cấu trúc khi text có dấu phẩy, ngoặc kép, xuống dòng `\n`.
+- **JSONL:** Hỗ trợ JSON lồng nhau, append/stream rất tốt, nhưng tốn đĩa và chậm khi đọc chọn cột.
+- **Parquet (Zstd):** Lưu theo cột -> nén 3–6× -> đọc chọn lọc cột (**Projection Pushdown**).
+- **Arrow IPC:** Bố cục cột trong RAM -> **zero-copy** trao đổi siêu nhanh giữa Python, Polars, DuckDB.
+
+## 6. Giải phẫu tệp Apache Parquet
+
+```{mermaid}
+flowchart LR
+    H["PAR1"] --> RG["Row Groups (Column Chunks + Data Pages)"] --> F["Footer (Schema + Min/Max Stats)"]
+```
+
+- Đọc **Footer** (vài KB ở cuối file) trước để biết byte offset của từng cột.
+- **Row Group Pruning:** Bỏ qua toàn bộ nhóm dòng nếu `min/max` không thỏa điều kiện `WHERE`.
+- Kích thước mỗi shard lý tưởng trên Cloud: **64 MB – 512 MB**.
+
+## 7. Streaming hằng số bộ nhớ cho file khổng lồ
+
+$$
+\text{Peak RAM} = O(\text{batch\_size}) \ll O(N_{\text{total}})
+$$
+
+```python
+for batch in stream_jsonl_in_batches(raw_path, batch_size=32):
+    process_and_write_shard(batch)
+```
+
+- Duyệt tuần tự theo batch cố định giúp runner 7 GB RAM xử lý an toàn file 50 GB.
+
+## 8. Lộ trình 8 Module (~18 giờ)
+
+| Chặng | Module | Trọng tâm |
+| --- | --- | --- |
+| Nền tảng | 01 – 03 | Formats/Parquet, DuckDB SQL, Polars Lazy |
+| Chất lượng LLM | 04 – 05 | Curation funnel, Pydantic v2 DLQ & Manifest |
+| Production | 06 – 07 | DAG Reliability, Atomic Write, RAG Sync |
+| Tích hợp | 08 | Capstone & 4 GitHub Actions Workflows |
+
+## 9. GitHub Actions biến repo bài giảng thành "Lab sống"
+
+1. **`deploy-docs.yml`:** Chạy Capstone -> `quarto render` -> GitHub Pages.
+2. **`test-labs.yml`:** Chạy `pytest` (kể cả code trong `.qmd`) + 4 script lab.
+3. **`demo-daily-pipeline.yml`:** Cron hàng ngày `0 2 * * *` + Job Summary + Artifact.
+4. **`lint-and-guard.yml`:** `ruff` lint/format + chặn commit file > 5 MB.
+
+## 10. Quy trình thực hành chuẩn trong khóa
+
+```bash
+uv sync
+make generate-data
+make labs
+make test
+make capstone
+```
+
+- Mọi bước đều deterministic (`seed=42`) để dễ đối chiếu kết quả.
+
+## 11. Tổng kết
+
+- **SQL vững + Parquet + Polars/DuckDB + Idempotent Pipeline + Incremental RAG**
+- Đó là bộ kỹ năng đòn bẩy lớn nhất cho một NLP/LLM Data Scientist hiện đại.
+- Mở bài giảng chi tiết đầu tiên tại `docs/01-formats-storage.qmd`.

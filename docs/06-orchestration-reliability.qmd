@@ -1,0 +1,182 @@
+---
+title: "Module 06 — Pipeline chuẩn kỹ thuật (Orchestration & Reliability)"
+subtitle: "DAG topological sort, Idempotency, Checkpoint/Resume, Retry và POSIX Atomic Writes"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu rõ 4 trụ cột giúp pipeline dữ liệu chạy tự động ban đêm không bị hỏng hóc âm thầm: **DAG ordering**, **Idempotency**, **Checkpoint/Resume** và **Atomic Writes**.
+- Giải thích được cơ chế nguyên tử (atomic) của `tempfile.mkstemp(dir=dest.parent)` + `os.fsync` + `os.replace`, và vì sao ghi từ `/tmp` sang phân vùng khác lại có thể lỗi `EXDEV`.
+- Thực hành xử lý **transient failures** bằng Retry và phục hồi giữa chừng (resume) từ JSON checkpoint mà không chạy lại bước đã hoàn tất.
+:::
+
+## 1. Tình huống thực tế: Đứt gãy ở 90% và thảm họa nhân đôi dữ liệu
+
+Pipeline hàng đêm của bạn chạy 5 bước mất 40 phút. Đến phút thứ 36 (đang gọi API synthetic data ở bước 4), mạng bị rớt 5 giây. Hậu quả của một script viết kiểu "chạy thẳng một mạch":
+
+1. **Tốn tiền chạy lại từ đầu:** Vì không có checkpoint, bạn buộc phải chạy lại cả 3 bước đầu dù chúng đã xong hoàn toàn.
+2. **Nhân đôi dữ liệu (Non-idempotent):** Bước 2 đã ghi vào bảng đích bằng chế độ `append`, nên lần chạy lại chèn thêm một bản sao nữa của toàn bộ dữ liệu ngày hôm đó!
+3. **File Parquet bị hỏng (Partial Write):** Một tiến trình khác bị OOM kill đúng lúc đang ghi `sft_dataset.parquet`, để lại nửa file cụt đầu cụt đuôi khiến mọi job đọc sau đó đều crash.
+
+## 2. Bản chất kỹ thuật: Bốn trụ cột độ tin cậy của Pipeline
+
+### 2.1 Idempotency — Tính lũy đẳng
+
+Một tác vụ $f$ là **idempotent** khi:
+
+$$
+f(f(x)) = f(x)
+$$
+
+Nghĩa là chạy lại tác vụ đó 1 lần, 2 lần hay 10 lần với cùng đầu vào logic (cùng `run_id` / `run_date`) sẽ cho ra **trạng thái cuối cùng hoàn toàn giống nhau**, không sinh bản sao trùng lặp và không gây tác dụng phụ ngoài ý muốn.
+
+Hai kỹ thuật phổ biến để đạt idempotency:
+- **Delete-then-Write theo phân vùng ngày:** Xóa hoặc ghi đè nguyên thư mục `event_date=2026-12-19` thay vì `append` từng dòng.
+- **Checkpoint trạng thái theo `(run_id, task_name)`:** Tác vụ nào đã ghi trạng thái `completed` sẽ tự động được bỏ qua (`skipped=True`) nếu không bật cờ `--force`.
+
+### 2.2 DAG & Thuật toán Kahn (Topological Sort)
+
+```{mermaid}
+flowchart LR
+    Ingest["ingest"] --> Curate["curate"]
+    Curate --> Export["validate_and_export_sft"]
+    Ingest --> Logs["analyze_logs"]
+    Ingest --> RAG["sync_rag"]
+    Export --> Report["generate_report"]
+    Logs --> Report
+    RAG --> Report
+```
+
+`PipelineRunner` dùng thuật toán **Kahn** để kiểm tra đồ thị phụ thuộc (DAG) **trước khi chạy bất kỳ dòng code xử lý nào**:
+- Nếu có dependency trỏ tới tên task không tồn tại -> báo lỗi `ValueError` ngay lập tức.
+- Nếu đồ thị có chu trình (cycle `A -> B -> A`) -> phát hiện và chặn ngay trước khi tốn tài nguyên chạy.
+
+### 2.3 Giải phẫu Atomic Write trên hệ điều hành POSIX
+
+```python
+fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+# 1. Ghi toàn bộ nội dung ra file tạm cùng thư mục đích
+# 2. flush() + os.fsync() đẩy buffer xuống đĩa vật lý
+# 3. os.chmod(tmp_path, 0o644) cấp quyền đọc chuẩn (mkstemp mặc định 0o600)
+# 4. os.replace(tmp_path, dest) -> thao tác đổi tên nguyên tử (atomic) ở tầng kernel!
+```
+
+> **Vì sao bắt buộc đặt file tạm trong `dir=dest.parent` chứ không phải `/tmp`?**
+> Lệnh `os.replace()` chỉ đảm bảo tính nguyên tử (atomic) khi tệp nguồn và tệp đích nằm trên **cùng một filesystem/mount point**. Nếu `/tmp` nằm trên phân vùng RAM (`tmpfs`) còn `dest` nằm trên ổ đĩa khác, `os.replace` sẽ ném lỗi `OSError: [Errno 18] Invalid cross-device link (EXDEV)`!
+
+### 2.4 So sánh công cụ Orchestration theo quy mô
+
+| Công cụ | Điểm mạnh | Khi nào chọn? |
+| --- | --- | --- |
+| **`PipelineRunner` + GitHub Actions Cron** (trong khóa học) | Không cần server riêng, dễ kiểm soát từng dòng code, miễn phí cho repo nhỏ/vừa | Bài giảng, prototype, batch job nhẹ (< 30 phút) |
+| **Prefect / Dagster** | Pythonic, UI theo dõi đẹp, hỗ trợ Asset lineage, retry/backoff/caching sẵn | Team DS/ML vừa và lớn chạy pipeline thực tế hàng ngày |
+| **Apache Airflow** | Chuẩn công nghiệp lâu đời cho hệ sinh thái Big Data / Spark / Cloud | Doanh nghiệp có sẵn đội Platform Engineering vận hành |
+
+## 3. Thực hành từng bước: Mô phỏng Crash -> Checkpoint Resume -> Cycle Detection
+
+### 3.1 Mô phỏng Lỗi tạm thời (Retry), Crash giữa DAG và Resume từ Checkpoint
+
+Kịch bản dưới đây mô phỏng sát thực tế:
+- Lần chạy 1: `extract` thành công; `transform` thất bại ở lần thử đầu rồi tự **retry thành công** ở lần 2; `publish` bị sập giả lập.
+- Lần chạy 2 (cùng `run_id`): sửa nguyên nhân sập của `publish` và chạy lại -> `extract` và `transform` được **skip hoàn toàn**, chỉ `publish` chạy tiếp!
+
+```{python}
+import json
+import tempfile
+from pathlib import Path
+
+from course_pipeline.orchestrator import PipelineRunner, TaskSpec, atomic_write_text
+
+state = {"transform_calls": 0, "allow_publish": False}
+
+
+def task_extract(ctx):
+    ctx["rows"] = [10, 20, 30]
+    return {"extracted": 3}
+
+
+def task_transform(ctx):
+    state["transform_calls"] += 1
+    if state["transform_calls"] == 1:
+        raise RuntimeError("Simulated 429 rate limit on attempt 1")
+    total = sum(ctx.get("rows", [10, 20, 30]))
+    return {"sum": total}
+
+
+def task_publish(ctx):
+    if not state["allow_publish"]:
+        raise RuntimeError("Simulated downstream storage outage")
+    return {"published": True}
+
+
+tasks = [
+    TaskSpec(name="extract", fn=task_extract, retries=0),
+    TaskSpec(name="transform", fn=task_transform, deps=("extract",), retries=2),
+    TaskSpec(name="publish", fn=task_publish, deps=("transform",), retries=0),
+]
+
+with tempfile.TemporaryDirectory() as tmp:
+    state_dir = Path(tmp) / "state"
+    runner = PipelineRunner(state_dir=state_dir)
+
+    print("=== LẦN CHẠY 1 (publish gặp sự cố) ===")
+    try:
+        runner.run(tasks, run_id="nightly-2026-12-19")
+    except RuntimeError as exc:
+        print("Pipeline dừng lại đúng như kỳ vọng:", exc)
+
+    for cp in sorted((state_dir / "nightly-2026-12-19").glob("*.json")):
+        data = json.loads(cp.read_text(encoding="utf-8"))
+        print(f"  Checkpoint {cp.name:<16}: status={data['status']}, attempts={data['attempts']}")
+
+    print("\n=== LẦN CHẠY 2 (khắc phục sự cố & resume cùng run_id) ===")
+    state["allow_publish"] = True
+    resumed = runner.run(tasks, run_id="nightly-2026-12-19")
+    for name, info in resumed.items():
+        print(
+            f"  - {name:<10}: status={info['status']}, "
+            f"skipped={info['skipped']}, attempts={info['attempts']}"
+        )
+```
+
+### 3.2 Kiểm chứng phát hiện Cycle & Atomic Write sạch sẽ
+
+```{python}
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_dir = Path(tmp)
+    runner = PipelineRunner(tmp_dir / "state")
+
+    bad_dag = [
+        TaskSpec(name="step_a", fn=lambda _c: {}, deps=("step_b",)),
+        TaskSpec(name="step_b", fn=lambda _c: {}, deps=("step_a",)),
+    ]
+    try:
+        runner.run(bad_dag, run_id="broken")
+    except ValueError as err:
+        print("Phát hiện lỗi cấu trúc DAG trước khi chạy:", err)
+
+    dest = tmp_dir / "final.txt"
+    atomic_write_text("v1", dest)
+    atomic_write_text("v2", dest)
+    leftover_tmps = list(tmp_dir.glob("*.tmp"))
+    print("Nội dung atomic write:", dest.read_text(encoding="utf-8"), "| File tạm sót lại:", leftover_tmps)
+```
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns trên Production
+- **Retry mù quáng mọi loại lỗi:** Chỉ retry lỗi tạm thời (*429 Rate Limit, 503 Service Unavailable, network timeout*). Lỗi logic code (`ValueError`, `ValidationError`, `401 Unauthorized`) phải fail ngay thay vì retry tốn thời gian!
+- **Thiếu `jitter` khi retry song song:** Nếu 50 worker cùng timeout lúc 02:00:00 và cùng backoff đúng 4 giây, tất cả lại đánh sập server vào 02:00:04 (*thundering herd*). Luôn cộng thêm random jitter.
+- **Checkpoint lưu trạng thái nhưng quên lưu output trung gian ra đĩa:** Khi resume bỏ qua `extract`, các bước sau cần đọc dữ liệu từ file artifact bền vững (như `curated_intermediate.json`), không thể chỉ dựa vào dictionary trong RAM của tiến trình cũ!
+:::
+
+## 4. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Chạy `uv run pytest tests/test_schemas_and_orchestrator.py` để xem toàn bộ test case cho DAG, retry và atomic write.
+2. **Trung bình:** Thêm một tham số `backoff_seconds: float = 0.0` vào `TaskSpec` trong `src/course_pipeline/orchestrator.py` và áp dụng exponential backoff có jitter giữa các lần retry (chỉ `time.sleep` khi `backoff_seconds > 0`).
+3. **Nâng cao:** Thiết kế hàm chạy **Backfill** gọi `run_capstone_pipeline` tuần tự cho một dải ngày (`2026-12-17` đến `2026-12-19`), đảm bảo mỗi ngày có `run_id` riêng biệt và có thể chạy lại an toàn.
+
+## 5. Tóm tắt nhanh (Key Takeaways)
+
+- **Idempotency + Atomic Writes + Checkpoints** là ba yếu tố biến một script Python mong manh thành pipeline chạy tin cậy trong CI/cron.
+- Đặt file tạm **cùng thư mục đích** trước khi gọi `os.replace()` để đảm bảo thao tác đổi tên nguyên tử ở tầng kernel.
+- Kiểm tra chu trình và dependency của DAG trước khi thực thi giúp fail-fast chỉ trong vài mili-giây.

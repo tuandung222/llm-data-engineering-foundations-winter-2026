@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llm-data-engineering-foundations"
+version = "0.1.0"
+authors = [{ name = "tuandung222" }]
+description = "Bài giảng tiếng Việt về nền tảng Data Engineering cho NLP/LLM Data Scientist (local-first, Quarto + GitHub Actions)"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "duckdb>=1.1.0",
+    "polars>=1.10.0",
+    "pyarrow>=18.0.0",
+    "pydantic>=2.9.0",
+    "datasketch>=1.6.5",
+    "numpy>=1.26.0",
+    "pyyaml>=6.0.2",
+    "matplotlib>=3.9.0",
+    "jupyter>=1.1.0",
+    "ipykernel>=6.29.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/course_pipeline"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

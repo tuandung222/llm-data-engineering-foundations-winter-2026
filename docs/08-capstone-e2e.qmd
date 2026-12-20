@@ -1,0 +1,197 @@
+---
+title: "Module 08 — Capstone End-to-End & CI/CD DataOps trên GitHub Actions"
+subtitle: "Tích hợp toàn bộ 7 module, Quality Gates, giải phẫu 4 Workflows và bản đồ nâng cấp Cloud"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Kết nối toàn bộ kiến thức từ Module 01 đến 07 thành một **Capstone DAG hoàn chỉnh**: Ingest -> Curate -> Validate/Manifest -> Log Analytics -> RAG Incremental Sync -> Automated Quality Report.
+- Thiết kế **Automated Quality Gates** (ngưỡng chặn tự động nếu dữ liệu đầu ra sụt giảm hoặc có bản ghi lỗi bất thường).
+- Đọc hiểu chi tiết kiến trúc của 4 **GitHub Actions Workflows** đi kèm repo để vận hành một dự án dữ liệu "sống".
+- Nắm vững **bản đồ chuyển đổi 1-1** từ stack local-first sang kiến trúc production trên Cloud.
+:::
+
+## 1. Tình huống thực tế: Biến Notebook rời rạc thành Data Product tự vận hành
+
+Rất nhiều dự án Data Science kết thúc ở một thư mục chứa `clean_v1.ipynb`, `clean_v2_final.ipynb` nằm trên máy cá nhân. Khi người khác tham gia dự án hoặc cần cập nhật dữ liệu hàng tuần, mọi thứ sụp đổ vì không chạy lại được.
+
+Trong Module cuối này, toàn bộ pipeline được đóng gói thành Python package chuẩn (`course_pipeline.capstone`), kiểm thử tự động trên từng Pull Request, chạy demo theo lịch hàng ngày và tự động xuất bản báo cáo lên **GitHub Pages**.
+
+## 2. Kiến trúc Capstone DAG & 4 GitHub Actions Workflows
+
+```{mermaid}
+flowchart LR
+    subgraph Data["Input (data/sample)"]
+        Raw["raw_corpus.jsonl"]
+        Eval["eval_benchmark.jsonl"]
+        Logs["llm_logs.jsonl"]
+        Docs["rag_docs/*.md"]
+    end
+    subgraph DAG["Capstone PipelineRunner (DAG)"]
+        T1["ingest"] --> T2["curate"]
+        T2 --> T3["validate_and_export_sft"]
+        T1 --> T4["analyze_logs"]
+        T1 --> T5["sync_rag"]
+        T3 --> T6["generate_report"]
+        T4 --> T6
+        T5 --> T6
+    end
+    Data --> T1
+    T6 --> Out["SFT Parquet + Manifest + RAG DB + latest-quality-report.qmd"]
+    Out --> Pages["GitHub Actions -> quarto render -> GitHub Pages"]
+```
+
+### Giải phẫu 4 GitHub Actions Workflows trong `.github/workflows/`
+
+| Workflow | Trigger | Cơ chế & Giá trị kỹ thuật |
+| --- | --- | --- |
+| **`deploy-docs.yml`** | `push` lên `main`, `workflow_dispatch` | Xin quyền `pages: write` + `id-token: write`; chạy `capstone` làm mới Quality Report; truyền `QUARTO_PYTHON` trỏ thẳng tới `.venv/bin/python` để Quarto dùng đúng thư viện đã cài qua `uv sync`; render `_site/` và deploy lên GitHub Pages. |
+| **`test-labs.yml`** | `push`, `pull_request`, `workflow_dispatch` | Chạy toàn bộ `pytest -v` (bao gồm thực thi tất cả block Python trong `docs/*.qmd`), chạy 4 script `labs/*.py` và kiểm chứng Capstone CLI. Đảm bảo bài giảng **không bao giờ bị mục nát code (bitrot)**. |
+| **`demo-daily-pipeline.yml`** | `cron: "0 2 * * *"` & `workflow_dispatch` (nhận `run_date`) | Minh họa scheduled batch pipeline & **backfill thủ công** theo ngày; đẩy bảng tóm tắt vào `$GITHUB_STEP_SUMMARY` và lưu artifact 14 ngày. |
+| **`lint-and-guard.yml`** | `push`, `pull_request` | Chạy `ruff check`, `ruff format --check` và script kiểm tra mọi file được Git theo dõi phải `<= 5 MB` (ngăn commit nhầm dataset lớn). |
+
+## 3. Thực hành từng bước: Chạy Capstone, Quality Gate & Executive Dashboard
+
+### 3.1 Chạy toàn bộ Capstone DAG và kiểm tra tất cả Artifacts sinh ra
+
+```{python}
+import json
+import tempfile
+from pathlib import Path
+
+import polars as pl
+
+from course_pipeline.capstone import run_capstone_pipeline
+from course_pipeline.sample_data import get_sample_data_dir
+from course_pipeline.schemas import compute_file_sha256
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_dir = Path(tmp)
+    out_dir = tmp_dir / "capstone"
+    report_path = tmp_dir / "latest-quality-report.qmd"
+
+    result = run_capstone_pipeline(
+        run_date="2026-12-19",
+        data_dir=get_sample_data_dir(),
+        output_dir=out_dir,
+        report_md=report_path,
+        force=True,
+    )
+
+    sft_df = pl.read_parquet(result["sft_parquet"])
+    manifest = json.loads(Path(result["manifest_json"]).read_text(encoding="utf-8"))
+    curation_stats = json.loads((out_dir / "curation_stats.json").read_text(encoding="utf-8"))
+    model_summary = json.loads((out_dir / "model_summary.json").read_text(encoding="utf-8"))
+    rag_stats = json.loads((out_dir / "rag_stats.json").read_text(encoding="utf-8"))
+
+    sha_ok = compute_file_sha256(Path(result["sft_parquet"])) == manifest["content_sha256"]
+
+print(f"Run ID          : {result['run_id']}")
+print(f"SFT rows        : {sft_df.height} | Cột: {sft_df.columns}")
+print(f"SHA-256 verified: {sha_ok} ({manifest['content_sha256'][:16]}...)")
+print(f"RAG indexed     : {rag_stats['total_chunks']} chunks từ {rag_stats['added_docs']} tài liệu")
+print("Trạng thái từng task trong DAG:")
+for task_name, info in result["tasks"].items():
+    print(f"  - {task_name:<24}: {info['status']} (attempts={info['attempts']})")
+```
+
+### 3.2 Áp dụng Automated Data Quality Gates
+
+Trước khi cho phép bước CI deploy hoặc đẩy dataset sang cụm training GPU, ta luôn đặt các **Quality Gate** tường minh:
+
+```{python}
+gates = [
+    ("Tỷ lệ giữ lại >= 40%", curation_stats["retention_rate_pct"] >= 40.0),
+    ("Tối thiểu 50 bản ghi SFT hợp lệ", manifest["row_count"] >= 50),
+    ("Đã kiểm tra & loại contamination > 0", curation_stats["contamination_removed"] > 0),
+    ("Đã che giấu PII trong log/support", curation_stats["records_with_pii_redacted"] > 0),
+    ("SHA-256 Manifest khớp tuyệt đối", sha_ok),
+    ("RAG index có tối thiểu 5 chunks", rag_stats["total_chunks"] >= 5),
+]
+
+all_passed = all(ok for _, ok in gates)
+print("=== KẾT QUẢ QUALITY GATES ===")
+for label, ok in gates:
+    status = "PASS" if ok else "FAIL"
+    print(f"  [{status}] {label}")
+assert all_passed, "Quality gate failed!"
+```
+
+### 3.3 Trực quan hóa Executive Dashboard từ Output của Capstone
+
+```{python}
+import matplotlib.pyplot as plt
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.0))
+
+# Panel 1: Curation Funnel
+funnel_labels = ["Input", "Quality", "Exact Dedup", "MinHash LSH", "No Contam"]
+funnel_vals = [
+    curation_stats["input_count"],
+    curation_stats["after_quality_count"],
+    curation_stats["after_exact_dedup_count"],
+    curation_stats["after_near_dedup_count"],
+    curation_stats["after_contamination_count"],
+]
+bars1 = ax1.bar(funnel_labels, funnel_vals, color=["#6c757d", "#0d6efd", "#0dcaf0", "#20c997", "#198754"])
+ax1.set_title("Capstone Curation Funnel (120 -> 67 SFT)")
+ax1.set_ylabel("Số bản ghi")
+ax1.bar_label(bars1, padding=3, fontsize=8.5)
+ax1.set_ylim(0, max(funnel_vals) * 1.15)
+ax1.tick_params(axis="x", rotation=12)
+
+# Panel 2: LLM Telemetry Cost & P95 Latency
+m_names = [m["model"] for m in model_summary]
+m_costs = [m["total_cost_usd"] for m in model_summary]
+m_p95 = [m["p95_latency_ms"] for m in model_summary]
+
+bars2 = ax2.bar(m_names, m_costs, color="#6f42c1", alpha=0.85, label="Cost (USD)")
+ax2.set_ylabel("Chi phí (USD)", color="#6f42c1")
+ax2.set_title("Chi phí API & P95 Latency theo Model")
+ax2.bar_label(bars2, fmt="$%.4f", padding=3, fontsize=8)
+ax2.set_ylim(0, max(m_costs) * 1.22)
+ax2.tick_params(axis="x", rotation=10)
+
+ax2_twin = ax2.twinx()
+ax2_twin.plot(m_names, m_p95, color="#dc3545", marker="o", linewidth=2, label="P95 Latency (ms)")
+ax2_twin.set_ylabel("P95 Latency (ms)", color="#dc3545")
+ax2_twin.set_ylim(0, max(m_p95) * 1.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+## 4. Bản đồ nâng cấp từ Local-First lên Enterprise Production
+
+Khi dữ liệu của bạn vượt ngưỡng 1 máy (hàng trăm GB đến TB) hoặc cần chạy dịch vụ 24/7, mọi khái niệm bạn học trong khóa đều ánh xạ 1-1 sang hạ tầng doanh nghiệp:
+
+| Thành phần trong khóa học | Tương đương trên Cloud / Enterprise Production |
+| --- | --- |
+| `data/sample/*.jsonl` | Object Storage (AWS S3 / Google Cloud Storage / MinIO) |
+| `PyArrow` & `Parquet (Zstd)` | Sharded Parquet trên S3 hoặc **Apache Iceberg / Delta Lake** |
+| `DuckDB` SQL & `logs_partitioned/` | **BigQuery / Snowflake / ClickHouse / DuckDB MotherDuck** |
+| `Polars Lazy API` | **Ray Data** (khi cần GPU batch inference) hoặc **PySpark** |
+| `MinHashLSH` + `curate_corpus` | **NeMo Curator / DataTrove** chạy phân tán theo nhiều worker |
+| `Pydantic v2` + `DatasetManifest` | **Pandera / Great Expectations** + **DVC / HF Hub / LakeFS** |
+| `PipelineRunner` + GitHub Actions Cron | **Prefect / Dagster / Apache Airflow** |
+| `DuckDBVectorStore` + `HashingEmbedder` | **Postgres (`pgvector`) / Qdrant / Milvus** + `bge-m3` / OpenAI Embeddings |
+
+Xem kết quả chạy thực tế gần nhất được xuất bản trực tiếp cùng website tại: **[Data Quality Report](../reports/latest-quality-report.qmd)**.
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns khi đưa lên GitHub Actions
+- **Quên truyền `QUARTO_PYTHON`:** Quarto có thể nhặt nhầm Python hệ thống (không có `duckdb`/`polars`) thay vì `.venv/bin/python` do `uv sync` tạo ra.
+- **Lưu secret / API key trực tiếp trong file workflow hoặc sample data:** Luôn dùng GitHub Secrets (`${{ secrets.MY_KEY }}`) và chỉ cấp `permissions` tối thiểu (`contents: read`) cho các workflow không deploy Pages.
+- **Không dọn file tạm trong các `.qmd`:** Nếu code trong `.qmd` ghi đè file đang được Git theo dõi mỗi lần render, kết quả build có thể thiếu nhất quán.
+:::
+
+## 5. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Chạy `make capstone && make test && make lint` để xác nhận toàn bộ pipeline hoạt động xanh trên máy bạn.
+2. **Trung bình:** Thêm một bước kiểm tra Quality Gate vào `src/course_pipeline/capstone.py` (tùy chọn bằng flag hoặc hàm riêng `verify_quality_gates`) sao cho nếu `sft_info["rejected_count"] > 0` thì ném lỗi cảnh báo.
+3. **Nâng cao:** Fork repo lên tài khoản GitHub cá nhân, bật **Settings -> Pages -> Source: GitHub Actions**, push một thay đổi nhỏ và quan sát website bài giảng + Reveal.js slides + Quality Report tự động cập nhật trực tuyến!
+
+## 6. Tóm tắt nhanh (Key Takeaways)
+
+- Một pipeline NLP/LLM hoàn chỉnh kết nối chặt chẽ giữa **storage, analytics, curation, validation, reliability và incremental RAG**.
+- **GitHub Actions + Quarto + `uv`** giúp bạn biến mọi khóa học hoặc dự án nghiên cứu thành hệ thống có kiểm thử liên tục, báo cáo sống và tài liệu triển khai chỉ bằng một lần push.

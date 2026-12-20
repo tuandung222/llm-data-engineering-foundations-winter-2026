@@ -1,0 +1,53 @@
+project:
+  type: website
+  output-dir: _site
+
+website:
+  title: "Data Engineering cho NLP/LLM"
+  site-url: "https://tuandung222.github.io/llm-data-engineering-foundations/"
+  repo-url: "https://github.com/tuandung222/llm-data-engineering-foundations"
+  repo-actions: [source, issue]
+  page-navigation: true
+  search: true
+  navbar:
+    left:
+      - text: "Trang chủ"
+        href: index.qmd
+      - text: "Giáo trình"
+        href: syllabus.qmd
+      - text: "Bài giảng"
+        href: docs/01-formats-storage.qmd
+      - text: "Slides"
+        href: slides/index.qmd
+      - text: "Quality Report"
+        href: reports/latest-quality-report.qmd
+  sidebar:
+    style: "docked"
+    contents:
+      - index.qmd
+      - syllabus.qmd
+      - section: "8 Module bài giảng"
+        contents:
+          - docs/01-formats-storage.qmd
+          - docs/02-sql-duckdb.qmd
+          - docs/03-polars-lazy.qmd
+          - docs/04-llm-curation.qmd
+          - docs/05-schemas-versioning.qmd
+          - docs/06-orchestration-reliability.qmd
+          - docs/07-rag-incremental-sync.qmd
+          - docs/08-capstone-e2e.qmd
+      - section: "Báo cáo tự động"
+        contents:
+          - reports/latest-quality-report.qmd
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: true
+    code-copy: true
+    code-fold: false
+
+execute:
+  warning: false
+  echo: true

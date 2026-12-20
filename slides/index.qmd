@@ -1,0 +1,20 @@
+---
+title: "Bộ Slide Giảng Dạy (Reveal.js)"
+subtitle: "Xây dựng trực tiếp từ cùng nguồn Quarto — deploy tự động lên GitHub Pages"
+---
+
+## Danh sách 4 bộ Slide
+
+| Bộ slide | Phạm vi Module | Nội dung trọng tâm | Thời lượng |
+| --- | --- | --- | --- |
+| [01 — Tổng quan: Data Engineering cho NLP/LLM DS](intro-de-for-llm.qmd) | Mở đầu & Module 01 | Ranh giới DS vs DE, Parquet & Arrow IPC, stack local-first & lộ trình 8 module | ~30 phút |
+| [02 — DuckDB SQL & Polars Lazy API](module-02-duckdb-polars.qmd) | Module 02 & 03 | OLAP tại chỗ, P95/P99, Window Functions, Hive Partitioning & ma trận chọn engine | ~35 phút |
+| [03 — Data Curation cho LLM](module-04-llm-curation.qmd) | Module 04 & 05 | Phễu chi phí tăng dần, toán học MinHash LSH, contamination, PII & Pydantic DLQ | ~40 phút |
+| [04 — RAG Incremental Sync & DataOps Reliability](module-07-rag-and-ops.qmd) | Module 06, 07 & 08 | Idempotency, POSIX atomic writes, RAG 4-state sync & 4 GitHub Actions workflows | ~40 phút |
+
+::: {.callout-tip}
+## Phím tắt trình chiếu Reveal.js
+- Nhấn **`S`** để mở **Speaker View** (xem ghi chú giảng viên và đồng hồ đếm giờ).
+- Nhấn **`O`** để xem **Slide Overview** toàn bộ bộ slide.
+- Nhấn **`F`** để bật chế độ **Fullscreen**.
+:::

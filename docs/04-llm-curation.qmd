@@ -1,0 +1,192 @@
+---
+title: "Module 04 — Data Curation đặc thù cho LLM"
+subtitle: "Heuristic filter, toán học MinHash LSH, chặn Data Contamination và che giấu PII"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Thiết kế **phễu lọc dữ liệu (Curation Funnel)** sắp xếp theo chi phí tính toán tăng dần.
+- Hiểu rõ bản chất toán học của **MinHash + Locality-Sensitive Hashing (LSH)** để khử trùng lặp gần đúng mà không vướng bài toán so sánh từng cặp $O(n^2)$.
+- Triển khai phát hiện **Data Contamination** (tránh lộ câu hỏi tập eval vào tập train) bằng word $n$-gram overlap.
+- Thiết kế quy trình che giấu **PII** (email, số điện thoại Việt Nam, API key, số CCCD 12 chữ số) không bị xung đột regex.
+:::
+
+## 1. Tình huống thực tế: Điểm benchmark đẹp nhưng sản phẩm hỏng
+
+Một nhóm huấn luyện mô hình trợ lý nội bộ hào hứng báo cáo độ chính xác trên tập eval tăng từ 62% lên 89%. Tuy nhiên khi kiểm thử thực tế, ba vấn đề nghiêm trọng lộ ra:
+
+1. **Rác & lặp vô nghĩa:** Khoảng 10% câu trả lời lặp lại các cụm từ boilerplate từ web crawl (`"buy now"`, ký tự trang trí `###$$$`).
+2. **Học vẹt câu hỏi đánh giá (Data Contamination):** Bài viết scraped từ blog công khai vô tình chứa nguyên văn 5 câu hỏi thuộc `eval_benchmark.jsonl` -> điểm 89% là **ảo**.
+3. **Rò rỉ thông tin nhạy cảm (PII Leakage):** Khi gặp prompt mồi phù hợp, mô hình nhả ra nguyên địa chỉ email và API key có trong log hỗ trợ khách hàng.
+
+Đây là lý do **LLM Data Curation** là bước bắt buộc trước khi xuất bất kỳ tập pre-training hay fine-tuning (SFT) nào.
+
+## 2. Bản chất kỹ thuật: Kiến trúc Phễu Lọc & Toán học MinHash LSH
+
+### 2.1 Tại sao thứ tự các bước trong phễu lại quan trọng?
+
+```{mermaid}
+flowchart TD
+    In["1. Raw Corpus (N bản ghi)"] -->|"O(n), rất rẻ"| Q["2. Heuristic Quality Filter<br/>Độ dài, số từ, ký tự lạ, lặp dòng"]
+    Q -->|"O(n), hash SHA-256"| Ex["3. Exact Deduplication<br/>Loại bản copy 100%"]
+    Ex -->|"O(n * num_perm), LSH"| Near["4. Near-Deduplication (MinHash LSH)<br/>Loại văn bản sửa vài từ"]
+    Near -->|"Set intersection 5-gram"| Contam["5. Contamination Check<br/>Đối chiếu với eval_benchmark"]
+    Contam -->|"Regex / NER"| PII["6. PII Redaction<br/>Che Email, SĐT, API Key, CCCD"]
+    PII --> Out["Clean SFT Corpus"]
+```
+
+Nguyên tắc vàng: **Rẻ trước, đắt sau.** Nếu chạy MinHash LSH trên cả rác 3 ký tự hoặc 30% bản sao y hệt nhau, bạn vừa lãng phí CPU vừa tạo nhiều chữ ký nhiễu.
+
+### 2.2 Toán học trực quan đằng sau MinHash & LSH
+
+Giả sử bạn có 1 triệu đoạn văn. So sánh từng cặp trực tiếp tốn $\frac{N(N-1)}{2} \approx 5 \times 10^{11}$ phép tính — bất khả thi! **MinHash + LSH** giải quyết trong thời gian gần tuyến tính qua 3 bước:
+
+1. **k-Shingling:** Biến mỗi văn bản thành tập hợp các cụm $k$ từ liên tiếp (ví dụ 3-word shingles). Độ tương đồng giữa hai văn bản $A$ và $B$ đo bằng **Jaccard Similarity**:
+   $$
+   J(A, B) = \frac{|S(A) \cap S(B)|}{|S(A) \cup S(B)|}
+   $$
+2. **MinHash Signature:** Áp dụng $m$ hàm băm độc lập (`num_perm=64`). Với mỗi hàm băm, lấy giá trị băm nhỏ nhất trong tập shingle của văn bản. Định lý cơ bản của MinHash chứng minh:
+   $$
+   \Pr\big[h_{\min}(A) = h_{\min}(B)\big] = J(A, B)
+   $$
+   Tức là chỉ cần so sánh vector $m$ số nguyên thay vì cả đoạn văn dài!
+3. **LSH Banding (chia dải):** Chia chữ ký độ dài $m = b \times r$ thành $b$ dải (bands), mỗi dải gồm $r$ hàng. Hai văn bản được đưa vào cùng bucket ứng viên nếu **ít nhất 1 trong $b$ dải trùng khớp hoàn toàn**. Xác suất hai văn bản có độ tương đồng $s = J(A, B)$ va chạm vào cùng bucket tạo thành đường cong chữ S:
+   $$
+   P(\text{candidate match} \mid s) = 1 - \left(1 - s^r\right)^b
+   $$
+
+Hãy vẽ ngay đường cong chữ S này bằng Python để thấy trực giác chọn tham số `(b, r)`:
+
+```{python}
+import matplotlib.pyplot as plt
+import numpy as np
+
+s = np.linspace(0.0, 1.0, 200)
+configs = [
+    (16, 4, "b=16, r=4 (ngưỡng ~0.50)", "#198754"),
+    (16, 8, "b=16, r=8 (ngưỡng ~0.70)", "#0d6efd"),
+    (8, 16, "b=8, r=16 (ngưỡng ~0.85)", "#dc3545"),
+]
+
+fig, ax = plt.subplots(figsize=(8.2, 3.8))
+for b, r, label, color in configs:
+    prob = 1.0 - (1.0 - s**r) ** b
+    ax.plot(s, prob, label=label, color=color, linewidth=2.0)
+
+ax.axvline(0.7, color="#6c757d", linestyle="--", linewidth=1.2, label="Threshold = 0.70 (trong pipeline)")
+ax.set_title("Đường cong chữ S của LSH: P(va chạm bucket) theo Jaccard Similarity s")
+ax.set_xlabel("Độ tương đồng Jaccard thực tế s")
+ax.set_ylabel("Xác suất được LSH phát hiện")
+ax.legend(fontsize=8.5)
+ax.grid(alpha=0.25)
+
+plt.tight_layout()
+plt.show()
+```
+
+### 2.3 Chống Data Contamination (Ngăn lộ đề Eval)
+
+Theo thông lệ của các bộ dữ liệu chuẩn như GPT-3 / Dolma / FineWeb, bất kỳ tài liệu huấn luyện nào chia sẻ chung một **$n$-gram từ** (ví dụ `5-gram` hoặc `8-gram`) với tập câu hỏi/đáp án đánh giá đều phải bị loại bỏ trước khi train. Trong `filter_contaminated()`, ta chuẩn hóa chữ thường + khoảng trắng và dùng phép giao tập hợp (`rec_ngrams & eval_ngrams`).
+
+### 2.4 Che giấu PII theo thứ tự an toàn
+
+Trong `redact_pii()`, thứ tự chạy regex rất quan trọng:
+- Khớp **email**, **API key (`sk-...`)**, **CCCD 12 chữ số (`\b\d{12}\b`)** và **SĐT Việt Nam (`(?<!\d)(?:\+84|0)(?:3|5|7|8|9)\d{8}(?!\d)`)** có biên số rõ ràng (`(?<!\d)...(?!\d)`) để một dãy 12 số bắt đầu bằng `09` không bị cắt nhầm thành số điện thoại 10 số!
+
+## 3. Thực hành từng bước trên `raw_corpus.jsonl`
+
+### 3.1 Soi các mẫu rác thực tế bị Heuristic Filter loại bỏ
+
+```{python}
+import json
+
+from course_pipeline.curation import QualityConfig, check_quality, curate_corpus
+from course_pipeline.sample_data import get_sample_data_dir
+
+data_dir = get_sample_data_dir()
+raw_records = [
+    json.loads(line)
+    for line in (data_dir / "raw_corpus.jsonl").read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+eval_records = [
+    json.loads(line)
+    for line in (data_dir / "eval_benchmark.jsonl").read_text(encoding="utf-8").splitlines()
+    if line.strip()
+]
+eval_texts = [f"{r['question']} {r['answer']}" for r in eval_records]
+
+cfg = QualityConfig()
+seen_reasons = {}
+for rec in raw_records:
+    passed, reason = check_quality(rec["text"], cfg)
+    if not passed and reason not in seen_reasons:
+        seen_reasons[reason] = rec["text"].replace("\n", "\\n")[:70]
+
+print("Ví dụ từng loại lỗi bị Heuristic Quality Filter chặn:")
+for reason, preview in sorted(seen_reasons.items()):
+    print(f"  - {reason:<18}: {preview!r}")
+```
+
+### 3.2 Chạy toàn bộ Phễu Curation & vẽ biểu đồ Funnel
+
+```{python}
+cleaned, stats = curate_corpus(raw_records, eval_texts)
+for key, value in stats.items():
+    print(f"{key:<28}: {value}")
+
+stages = [
+    "1. Raw Input",
+    "2. Sau Quality Filter",
+    "3. Sau Exact Dedup",
+    "4. Sau MinHash LSH",
+    "5. Sau Contamination Check",
+]
+counts = [
+    stats["input_count"],
+    stats["after_quality_count"],
+    stats["after_exact_dedup_count"],
+    stats["after_near_dedup_count"],
+    stats["after_contamination_count"],
+]
+
+fig, ax = plt.subplots(figsize=(9.0, 3.8))
+bars = ax.barh(stages[::-1], counts[::-1], color=["#198754", "#20c997", "#0dcaf0", "#0d6efd", "#6c757d"])
+ax.set_title(f"Phễu làm sạch dữ liệu LLM (giữ lại {stats['retention_rate_pct']}%)")
+ax.set_xlabel("Số lượng bản ghi còn lại")
+ax.bar_label(bars, padding=4, fontsize=9)
+ax.set_xlim(0, max(counts) * 1.15)
+
+plt.tight_layout()
+plt.show()
+```
+
+### 3.3 Kiểm tra kết quả Che giấu PII thực tế
+
+```{python}
+pii_examples = [r for r in cleaned if r.get("meta_tag") == "pii"][:2]
+for ex in pii_examples:
+    before = next(r["text"] for r in raw_records if r["id"] == ex["id"])
+    print(f"--- Bản ghi {ex['id']} ---")
+    print("TRƯỚC:", before.replace("\n", " "))
+    print("SAU  :", ex["text"].replace("\n", " "))
+```
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns trên Production
+- **Lọc quá gắt bằng heuristic cho tiếng Việt:** Một số bộ lọc copy nguyên từ tiếng Anh cấm các từ chứa nhiều dấu hoặc đếm tỷ lệ chữ ASCII (`isalpha()` sai hoặc kiểm tra bảng mã Latinh hẹp) sẽ vô tình xóa nhầm văn bản tiếng Việt hợp lệ!
+- **Chỉ dựa vào regex cho PII trong production:** Regex bắt tốt email/SĐT/API key nhưng không bắt được tên riêng hay địa chỉ nhà theo ngữ cảnh. Ở môi trường thực tế nên kết hợp **regex + mô hình NER / Microsoft Presidio** và kiểm toán ngẫu nhiên (human audit) 100 mẫu sau mỗi lần chạy.
+- **Tạo tập `eval` sau khi quên lưu blacklist `n-gram`:** Phải luôn kiểm tra contamination mỗi khi gộp thêm nguồn dữ liệu crawl mới.
+:::
+
+## 4. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Chạy `uv run python labs/lab04_curation_pipeline.py` để quan sát toàn bộ phễu lọc và ví dụ che PII.
+2. **Trung bình:** Thử gọi `near_deduplicate_minhash(records, threshold=0.5)` và `threshold=0.85`, so sánh số lượng bản ghi bị loại để thấy độ nhạy của tham số `threshold`.
+3. **Nâng cao:** Viết thêm một quy tắc chất lượng trong `check_quality()` phát hiện **URL spam** (ví dụ văn bản chứa trên 3 đường dẫn `http://` hoặc `https://` trên 100 ký tự) và bổ sung unit test vào `tests/test_curation.py`.
+
+## 5. Tóm tắt nhanh (Key Takeaways)
+
+- Luôn sắp xếp phễu curation theo thứ tự chi phí tăng dần: **Heuristic -> Exact Dedup -> Near-Dedup (MinHash LSH) -> Contamination Check -> PII Redaction**.
+- **MinHash LSH** ước lượng Jaccard similarity qua chữ ký kích thước cố định và chia dải (banding) để tránh độ phức tạp $O(n^2)$.
+- Phải theo dõi và lưu lại toàn bộ **funnel statistics** cho từng phiên bản dataset phát hành.

@@ -1,0 +1,181 @@
+---
+title: "Module 03 — Xử lý dữ liệu quy mô lớn với Polars Lazy API"
+subtitle: "Arrow memory, Rust đa luồng, Query Optimizer và ma trận nâng cấp lên Ray Data / PySpark"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Hiểu rõ lý do **Polars** nhanh hơn và tiết kiệm RAM hơn Pandas khi tiền xử lý văn bản NLP/LLM.
+- Phân biệt **Eager Mode** (`read_ndjson`) và **Lazy Mode** (`scan_ndjson` + `collect()`), đọc hiểu **Optimized Query Plan**.
+- Sử dụng thành thạo bộ API **Polars 1.x** hiện đại (`pl.len()`, `str.len_chars()`, `group_by()`, `str.replace_all()`).
+- Nắm vững **ma trận quyết định công cụ** theo quy mô dữ liệu: Pandas vs Polars vs DuckDB vs Ray Data vs PySpark.
+:::
+
+## 1. Tình huống thực tế: Tại sao Pandas "đứng hình" khi tiền xử lý 2 triệu câu?
+
+Bạn viết script tiền xử lý corpus song ngữ Việt–Anh: chuẩn hóa khoảng trắng, đếm ký tự, ước lượng số token và lọc chuỗi rỗng. Trên 5,000 dòng thử nghiệm bằng `pandas.Series.apply(...)`, mọi thứ chạy trong 1 giây. Nhưng khi chạy trên 2 triệu dòng:
+
+- **Vòng lặp Python đơn luồng:** `.apply(lambda x: ...)` chạy tuần tự trên **1 nhân CPU** vì GIL của Python, bỏ phí 7–15 nhân còn lại.
+- **Object dtype phình RAM:** Mỗi chuỗi trong Pandas là một `PyObject` riêng rẽ; quá trình tạo cột trung gian liên tục khiến RAM nhảy từ 3 GB lên 22 GB.
+
+**Polars** giải quyết cả hai nút thắt đó bằng lõi Rust đa luồng (`rayon`) chạy trực tiếp trên vùng nhớ cột liên tục của Apache Arrow.
+
+## 2. Bản chất kỹ thuật: Eager vs Lazy Execution
+
+```{mermaid}
+flowchart LR
+    subgraph Eager["Eager Mode (Pandas / pl.read_*)"]
+        E1["Đọc toàn bộ cột"] --> E2["Tạo cột trung gian ở RAM"] --> E3["Lọc dòng cuối cùng"]
+    end
+    subgraph Lazy["Lazy Mode (pl.scan_* -> .collect())"]
+        L1["Xây dựng Logical Plan"] --> L2["Optimizer: Predicate & Projection Pushdown"] --> L3["Thực thi song song đa nhân / Streaming"]
+    end
+```
+
+Khi dùng `pl.scan_ndjson()` hoặc `pl.scan_parquet()`, Polars **không chạm vào dữ liệu ngay**. Nó ghi lại chuỗi phép biến đổi thành một **Logical Plan**, rồi tối ưu hóa toàn cục trước khi thực thi:
+
+1. **Projection Pushdown:** Nếu cuối pipeline bạn chỉ `.select(["id", "token_estimate", "language_hint"])`, Polars thậm chí bỏ qua các cột không dùng tới ngay từ bước đọc đĩa.
+2. **Predicate Pushdown:** Đẩy điều kiện `.filter(...)` xuống sát bước đọc file để loại bỏ dòng thừa càng sớm càng tốt.
+3. **Expression Vectorization:** Toàn bộ chuỗi `str.replace_all` -> `str.strip_chars` -> `str.len_chars()` chạy bằng mã máy Rust song song trên tất cả nhân CPU mà không qua vòng lặp Python.
+
+## 3. Thực hành từng bước với Polars 1.x Lazy API
+
+### 3.1 So sánh Unoptimized Plan vs Optimized Plan
+
+Hãy gọi `build_text_cleaning_plan()` rồi thêm bước `.filter()` và `.select(...)` ở cuối. Quan sát sự khác biệt giữa kế hoạch chưa tối ưu và kế hoạch đã tối ưu để thấy Polars tự động đẩy phép cắt cột (`PROJECT`) xuống tận bước đọc đĩa:
+
+```{python}
+import polars as pl
+
+from course_pipeline.sample_data import get_sample_data_dir
+from course_pipeline.transform import build_text_cleaning_plan
+
+raw_path = get_sample_data_dir() / "raw_corpus.jsonl"
+lazy_plan = (
+    build_text_cleaning_plan(raw_path)
+    .filter(pl.col("word_count") >= 10)
+    .select(["id", "source", "char_len", "word_count", "token_estimate", "language_hint"])
+)
+
+print("=== UNOPTIMIZED LOGICAL PLAN ===")
+print(lazy_plan.explain(optimized=False))
+print("=== OPTIMIZED QUERY PLAN (đã áp dụng Pushdown) ===")
+print(lazy_plan.explain(optimized=True))
+```
+
+### 3.2 Thực thi Pipeline, kiểm tra dữ liệu và vẽ phân phối Token theo Ngôn ngữ
+
+Lưu ý trong Polars hiện đại (1.x/2.x), ta dùng **`pl.len()`** (thay cho `pl.count()` cũ), **`str.len_chars()`** (đo số ký tự Unicode chính xác thay vì đếm byte tiếng Việt!), và **`group_by()`**:
+
+```{python}
+import tempfile
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+
+from course_pipeline.transform import run_polars_pipeline
+
+with tempfile.TemporaryDirectory() as tmp:
+    out_pq = Path(tmp) / "cleaned_corpus.parquet"
+    stats = run_polars_pipeline(raw_path, out_pq)
+    df = pl.read_parquet(out_pq)
+
+print("Thống kê tổng hợp:", {k: v for k, v in stats.items() if k != "output_parquet"})
+
+summary_by_lang = (
+    df.group_by("language_hint")
+    .agg(
+        pl.len().alias("rows"),
+        pl.col("char_len").mean().round(1).alias("avg_chars"),
+        pl.col("token_estimate").mean().round(1).alias("avg_tokens"),
+        pl.col("token_estimate").max().alias("max_tokens"),
+    )
+    .sort("language_hint")
+)
+print("\nBảng tổng hợp theo ngôn ngữ:")
+print(summary_by_lang)
+
+vi_tokens = df.filter(pl.col("language_hint") == "vi")["token_estimate"].to_list()
+en_tokens = df.filter(pl.col("language_hint") == "en")["token_estimate"].to_list()
+
+fig, ax = plt.subplots(figsize=(8.5, 3.8))
+ax.hist(vi_tokens, bins=15, alpha=0.65, label=f"Tiếng Việt (n={len(vi_tokens)})", color="#0d6efd")
+ax.hist(en_tokens, bins=15, alpha=0.65, label=f"Tiếng Anh (n={len(en_tokens)})", color="#fd7e14")
+ax.set_title("Phân phối ước lượng số Token (token_estimate) theo ngôn ngữ")
+ax.set_xlabel("Số token ước lượng mỗi bản ghi")
+ax.set_ylabel("Số lượng bản ghi")
+ax.legend()
+
+plt.tight_layout()
+plt.show()
+```
+
+### 3.3 Chuẩn hóa tiếng Việt: Vì sao `len_chars()` quan trọng hơn `len_bytes()`?
+
+Một ký tự tiếng Việt có dấu như `"ệ"` chiếm **3 bytes** trong UTF-8 nhưng chỉ là **1 ký tự**. Nếu bạn lọc độ dài bằng `str.len_bytes()`, văn bản tiếng Việt sẽ bị tính dài gấp ~1.5–2 lần thực tế so với tiếng Anh! Polars phân biệt rõ `str.len_chars()` và `str.len_bytes()` giúp tránh sai lệch này. Hãy kiểm chứng trực tiếp sự chênh lệch trên chính các bản ghi song ngữ:
+
+```{python}
+sample_compare = (
+    df.with_columns(
+        pl.col("text").str.len_bytes().alias("byte_len"),
+        (pl.col("text").str.len_bytes() - pl.col("char_len")).alias("utf8_extra_bytes"),
+    )
+    .group_by("language_hint")
+    .agg(
+        pl.col("char_len").mean().round(1).alias("avg_chars"),
+        pl.col("byte_len").mean().round(1).alias("avg_bytes"),
+        pl.col("utf8_extra_bytes").mean().round(1).alias("avg_extra_utf8_bytes"),
+    )
+    .sort("language_hint")
+)
+print(sample_compare)
+```
+
+### 3.4 Out-of-Core Streaming với `sink_parquet()`
+
+Khi tập dữ liệu lớn hơn cả dung lượng RAM của máy (ví dụ tệp Parquet 40 GB trên máy 16 GB RAM), thay vì gọi `.collect()` nạp toàn bộ bảng kết quả vào bộ nhớ rồi mới ghi, Polars cho phép ghi luồng thẳng ra đĩa theo từng lô nhỏ bằng `.sink_parquet()`:
+
+```{python}
+with tempfile.TemporaryDirectory() as tmp:
+    src_pq = Path(tmp) / "input.parquet"
+    stream_out = Path(tmp) / "streamed_out.parquet"
+    df.write_parquet(src_pq)
+
+    (
+        pl.scan_parquet(src_pq)
+        .filter(pl.col("token_estimate") >= 20)
+        .select(["id", "language_hint", "token_estimate"])
+        .sink_parquet(stream_out)
+    )
+    streamed_rows = pl.scan_parquet(stream_out).select(pl.len()).collect().item()
+    print(f"Số dòng ghi thành công qua streaming sink_parquet: {streamed_rows}")
+```
+
+## 4. Ma trận quyết định: Khi nào dùng công cụ nào?
+
+| Công cụ | Quy mô dữ liệu phù hợp | Điểm mạnh nổi bật | Khi nào KHÔNG nên dùng |
+| --- | --- | --- | --- |
+| **Pandas** | < 500 MB | Hệ sinh thái notebook/sklearn lâu đời | Dữ liệu text lớn, cần đa luồng hoặc bộ nhớ hạn chế |
+| **Polars Lazy** | **500 MB – 50 GB (1 máy)** | Cực nhanh nhờ Rust đa luồng, API biểu thức sạch, pushdown tự động | Cần chạy phân tán nhiều node hoặc gọi model GPU trong pipeline |
+| **DuckDB** | **500 MB – 100 GB (1 máy)** | SQL mạnh nhất cho JOIN/Window/Agg, đọc trực tiếp Parquet/S3, out-of-core spill | Phép biến đổi text phức tạp nhiều bước bằng Python UDF |
+| **Ray Data** | **50 GB – vài TB (Cụm GPU/CPU)** | Streaming qua nhiều node, kết hợp mượt với embedding/vLLM inference trên GPU | Bài toán nhỏ trên 1 máy (overhead cluster không cần thiết) |
+| **PySpark** | **TB – PB (Enterprise Lakehouse)** | Tích hợp sâu Hive/Iceberg/Delta Lake và hệ thống hạ tầng doanh nghiệp | Job nhỏ chạy nhanh trên laptop hoặc CI runner |
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns trên Production
+- **Anti-pattern 1: Gọi `.collect()` sau mỗi phép biến đổi.** Điều này biến Lazy thành Eager và vô hiệu hóa toàn bộ Query Optimizer. Hãy xâu chuỗi toàn bộ `.filter()` và `.with_columns()`, chỉ `.collect()` hoặc `.sink_parquet()` một lần duy nhất ở cuối.
+- **Anti-pattern 2: Dùng `map_elements(python_fn)` bừa bãi trong Polars.** `map_elements` rơi về Python interpreter đơn luồng chậm chạp. Luôn ưu tiên chuỗi biểu thức native (`pl.col("text").str.*`, `pl.when().then().otherwise()`).
+- **Anti-pattern 3: Dùng sai `str.len_bytes()` cho tiếng Việt.** Luôn kiểm tra kỹ bạn đang muốn đếm ký tự (`len_chars`) hay kích thước UTF-8 (`len_bytes`).
+:::
+
+## 5. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Chạy đoạn mã ở mục 3.1 và quan sát dòng `PROJECT` trong `explain(optimized=True)` — xác nhận Polars không đọc các cột không dùng.
+2. **Trung bình:** Mở `src/course_pipeline/transform.py`, thêm cột boolean `is_short_record` (`word_count < 8`) vào `build_text_cleaning_plan` và thống kê tỷ lệ bản ghi ngắn theo từng `source`.
+3. **Nâng cao:** Thay bước `df.write_parquet(...)` bằng `lf.sink_parquet(...)` (trong môi trường `scan_parquet` đầu vào) để thực nghiệm chế độ streaming ghi thẳng ra đĩa với mức RAM gần như không đổi. Kiểm tra `uv run pytest tests/test_formats_and_analytics.py`.
+
+## 6. Tóm tắt nhanh (Key Takeaways)
+
+- **Polars Lazy API** là nâng cấp tự nhiên từ Pandas cho NLP/LLM Data Scientist trên một máy (500 MB – 50 GB).
+- **Không gọi `.collect()` sớm** để nhường quyền tối ưu Predicate & Projection Pushdown cho engine Rust.
+- Khi cần chạy phân tán trên cụm GPU (ví dụ batch embedding hoặc synthetic data generation với vLLM), hãy nâng cấp từ Polars lên **Ray Data**.

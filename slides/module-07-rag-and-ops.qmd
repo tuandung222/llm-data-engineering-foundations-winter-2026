@@ -1,0 +1,98 @@
+---
+title: "Module 06, 07 & 08 — RAG Incremental Sync & DataOps Reliability"
+subtitle: "Idempotency, POSIX Atomic Writes, RAG 4-state Sync và CI/CD trên GitHub Actions"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    incremental: true
+    transition: fade
+---
+
+## 1. Tại sao Script Notebook hay gãy trên Production?
+
+- Mạng rớt ở phút 90 -> chạy lại từ đầu mất sạch công sức.
+- Chạy lại bước ghi `append` -> nhân đôi toàn bộ dữ liệu trong DB.
+- Process bị OOM kill giữa lúc ghi Parquet -> file đích hỏng hoàn toàn.
+- Tài liệu nguồn bị xóa -> chatbot RAG vẫn trả lời thông tin lỗi thời.
+
+## 2. Idempotency & Checkpoint/Resume
+
+$$
+f(f(x)) = f(x)
+$$
+
+- Chạy lại pipeline với cùng `run_id`:
+  - Task đã `completed` được **skip** an toàn (nếu không bật `--force`).
+  - Task lỗi tạm thời được **retry** theo cấu hình (nên kèm exponential backoff + jitter).
+- DAG được kiểm tra chu trình (Kahn's Topological Sort) trước khi chạy.
+
+## 3. Giải phẫu Atomic Write trên POSIX
+
+```python
+fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+# write -> flush -> os.fsync -> os.chmod(0o644) -> os.replace(tmp_path, dest)
+```
+
+- **Bắt buộc đặt file tạm ở `dir=dest.parent`** (cùng filesystem) để `os.replace` là nguyên tử và không gặp lỗi `EXDEV`.
+- Người đọc ở downstream chỉ thấy **bản cũ nguyên vẹn** hoặc **bản mới nguyên vẹn**, không bao giờ thấy nửa file.
+
+## 4. Máy trạng thái RAG Incremental Sync
+
+```{mermaid}
+flowchart LR
+    Disk["Markdown Docs"] --> Diff["So sánh doc_id & SHA-256"]
+    Diff --> Skip["Unchanged: 0 re-embed"]
+    Diff --> Add["Added: Chunk + Embed + INSERT"]
+    Diff --> Mod["Modified: DELETE cũ -> INSERT mới"]
+    Diff --> Del["Deleted: DELETE chunks mồ côi"]
+```
+
+- Toàn bộ chạy trong **ACID Transaction** của DuckDB (`BEGIN TRANSACTION ... COMMIT / ROLLBACK`).
+
+## 5. Chiến lược Chunking & Embedding Adapter
+
+- **Structure-aware Markdown Chunking:** Cắt theo `#` / `##` trước, sau đó sliding window với `overlap` để giữ ngữ cảnh.
+- Giữ `heading` trong metadata và ghép vào text trước khi embed.
+- Tách bạch interface `Embedder.embed(text) -> list[float]`:
+  - CI/Lab: dùng `HashingEmbedder` offline 100%, deterministic.
+  - Production: cắm `bge-m3` / ONNX / API embedding + Hybrid Search (BM25 + Dense + RRF).
+
+## 6. Capstone DAG kết nối 6 bước
+
+```{mermaid}
+flowchart LR
+    I["ingest"] --> C["curate"] --> V["validate_and_export_sft"] --> R["generate_report"]
+    I --> A["analyze_logs"] --> R
+    I --> S["sync_rag"] --> R
+```
+
+- Sinh đồng thời **SFT Parquet**, **`manifest.json`**, **Partitioned Logs**, **RAG DuckDB**, và **`reports/latest-quality-report.qmd`**.
+
+## 7. Automated Data Quality Gates
+
+- Không để pipeline "xanh giả" khi dữ liệu bất thường:
+  - `retention_rate_pct >= 40%`
+  - `manifest.row_count >= 50`
+  - `contamination_removed > 0` (trên sample kiểm định)
+  - `content_sha256` khớp file Parquet thực tế
+
+## 8. 4 GitHub Actions Workflows thực chiến
+
+| Workflow | Vai trò |
+| --- | --- |
+| `deploy-docs.yml` | Capstone -> `quarto render` -> GitHub Pages |
+| `test-labs.yml` | `pytest -v` + 4 labs + Capstone CLI |
+| `demo-daily-pipeline.yml` | Cron `0 2 * * *` + `$GITHUB_STEP_SUMMARY` + Artifact |
+| `lint-and-guard.yml` | `ruff check/format` + chặn tracked file > 5 MB |
+
+## 9. Thực hành cuối khóa
+
+```bash
+uv run python labs/lab07_rag_incremental_sync.py
+make capstone
+make lint
+make test
+```
+
+- Xem chi tiết tại `docs/06-orchestration-reliability.qmd`, `docs/07-rag-incremental-sync.qmd` và `docs/08-capstone-e2e.qmd`.

@@ -1,0 +1,111 @@
+---
+title: "Module 02 & 03 — DuckDB SQL & Polars Lazy API"
+subtitle: "Phân tích LLM Telemetry bằng Window Functions, Hive Partitioning và xử lý đa nhân Rust"
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    incremental: true
+    transition: fade
+---
+
+## 1. Khi `AVG(latency_ms)` nói dối
+
+- Dashboard báo: *Latency trung bình = 580 ms*.
+- Thực tế: 15% request dính `rate_limit` / `timeout`, đẩy **P95 lên > 1,100 ms**.
+- Multi-turn chat nhồi lại lịch sử ở mỗi lượt làm tổng token tăng phi tuyến.
+- Cần công cụ phân tích **tại chỗ (in-process)** trên JSONL/Parquet mà không phải dựng Postgres hay Spark.
+
+::: {.notes}
+Nhắc học viên phân biệt chỉ số trung bình (mean) với phân vị đuôi (P95/P99) trong SLA của dịch vụ LLM.
+:::
+
+## 2. DuckDB: In-Process Vectorized OLAP
+
+- Chạy ngay trong process Python (`import duckdb`), không cần server.
+- Truy vấn trực tiếp `read_json_auto(...)` và `read_parquet(...)`.
+- Thực thi theo vector cột (2048 giá trị/lô) -> tổng hợp cực nhanh.
+- Hỗ trợ sẵn hàm thống kê hiện đại: `quantile_cont(latency_ms, 0.95)`, `FILTER (WHERE ...)`.
+
+## 3. Truy vấn KPI theo Model gọn gàng với `FILTER`
+
+```sql
+SELECT
+    model,
+    COUNT(*) AS requests,
+    COUNT(*) FILTER (WHERE status = 'timeout') AS timeouts,
+    ROUND(quantile_cont(latency_ms, 0.95), 1) AS p95_ms,
+    ROUND(SUM(cost_usd), 4) AS total_cost_usd
+FROM read_json_auto('llm_logs.jsonl')
+GROUP BY model
+ORDER BY total_cost_usd DESC;
+```
+
+- Tránh viết nhiều subquery rời rạc; quét dữ liệu **chỉ 1 lượt**.
+
+## 4. Phân tích Multi-turn Session với Window Functions
+
+```{mermaid}
+flowchart LR
+    Logs["llm_logs.jsonl"] --> W["PARTITION BY session_id<br/>ORDER BY timestamp, event_id"]
+    W --> RN["ROW_NUMBER(): thứ tự lượt"]
+    W --> SUM["SUM() OVER: token tích lũy"]
+    W --> LAG["LAG(): khoảng cách giữa 2 lượt"]
+```
+
+- Luôn thêm cột tie-breaker (`event_id`) sau `timestamp` để kết quả deterministic.
+
+## 5. Hive-style Partitioning & Partition Pruning
+
+```sql
+COPY (SELECT * FROM read_json_auto('llm_logs.jsonl'))
+TO 'logs_partitioned'
+(FORMAT PARQUET, PARTITION_BY (event_date), OVERWRITE_OR_IGNORE 1);
+```
+
+- Sinh cấu trúc `event_date=2026-12-13/*.parquet` ... `event_date=2026-12-19/*.parquet`.
+- Truy vấn `WHERE event_date = '2026-12-19'` **bỏ qua 6/7 thư mục** ngay từ tầng metadata!
+- **Cảnh báo:** Không partition theo cột cardinality quá cao như `user_id` (*small files problem*).
+
+## 6. Chuyển sang Polars khi cần biến đổi text quy mô lớn
+
+- Pandas `.apply(lambda ...)` chạy **1 nhân CPU** do GIL và phình RAM `PyObject`.
+- Polars dùng bộ nhớ **Arrow** + lõi **Rust đa luồng (`rayon`)**.
+- Chế độ **Lazy (`scan_ndjson` -> `.collect()`)** tối ưu kế hoạch trước khi chạy.
+
+## 7. Query Optimizer trong Polars Lazy API
+
+```{mermaid}
+flowchart LR
+    Scan["scan_ndjson"] --> Filter["filter(len_chars > 0)"]
+    Filter --> Expr["with_columns(token_estimate, language_hint)"]
+    Expr --> Opt["Optimizer: Predicate & Projection Pushdown"]
+    Opt --> Collect[".collect() / .sink_parquet()"]
+```
+
+- Kiểm chứng ngay bằng `lazy_frame.explain(optimized=True)`.
+- **Quy tắc vàng:** Không bao giờ gọi `.collect()` ở bước trung gian!
+
+## 8. API Polars 1.x/2.x & Bẫy tiếng Việt
+
+- Dùng `pl.len()` thay cho `pl.count()` cũ.
+- Dùng `group_by()` thay cho `groupby()`.
+- **Cực kỳ quan trọng cho tiếng Việt:** dùng `str.len_chars()` (đếm ký tự Unicode) thay vì `str.len_bytes()` (chữ `"ệ"` chiếm 3 bytes UTF-8!).
+
+## 9. Ma trận chọn công cụ xử lý dữ liệu
+
+| Quy mô | Công cụ khuyên dùng | Lý do |
+| --- | --- | --- |
+| `< 500 MB` | Pandas / Polars | Tiện lợi trong notebook |
+| `500 MB – 50 GB (1 máy)` | **Polars Lazy + DuckDB** | Đa luồng, pushdown, out-of-core |
+| `50 GB – TB (Cụm GPU)` | **Ray Data** | Batch inference/embedding phân tán |
+| `TB – PB (Enterprise)` | **PySpark / BigQuery / Snowflake** | Hệ sinh thái Lakehouse |
+
+## 10. Thực hành & Kiểm chứng
+
+```bash
+uv run python labs/lab02_duckdb_llm_logs.py
+uv run pytest tests/test_formats_and_analytics.py
+```
+
+- Xem chi tiết bài giảng tại `docs/02-sql-duckdb.qmd` và `docs/03-polars-lazy.qmd`.

@@ -1,0 +1,198 @@
+---
+title: "Module 07 — Data Ingestion Pipeline cho RAG (Incremental Sync)"
+subtitle: "Chunking giữ cấu trúc Markdown, máy trạng thái 4 nhánh trong DuckDB Transaction & Hybrid Search"
+---
+
+::: {.callout-note}
+## Mục tiêu bài học
+- Phân biệt rõ **Offline Ingestion Pipeline** (chạy theo sự kiện/lịch) và **Online Retrieval** (truy vấn thời gian thực).
+- Thiết kế chiến lược **Markdown Chunking** giữ `heading` metadata, kích thước hợp lý và vùng gối đầu (`overlap`).
+- Triển khai **Incremental Sync** theo content SHA-256 trong **ACID Transaction**: thêm mới, giữ nguyên (0 re-embed), cập nhật và **xóa sạch chunk mồ côi**.
+- Hiểu cách dùng `FLOAT[]` + `list_cosine_similarity` trong DuckDB và hướng nâng cấp lên **Hybrid Search (BM25 + Dense + RRF)** với model embedding thực tế.
+:::
+
+## 1. Tình huống thực tế: Chatbot trả lời theo chính sách đã bị xóa
+
+Đội pháp chế gỡ bỏ tệp `bang_gia_cu_2024.md` khỏi kho tài liệu nội bộ vì công ty đã chuyển sang bảng giá mới. Nhưng hai tuần sau, khách hàng vẫn chụp ảnh màn hình chatbot RAG trích dẫn mức giá cũ!
+
+Nguyên nhân cổ điển khi xây RAG bằng một notebook chạy một lần:
+- Pipeline chỉ có logic `INSERT` khi thấy file mới, **không theo dõi tập file đã bị xóa** khỏi nguồn (orphaned chunks).
+- Hoặc tệ hơn: mỗi đêm chạy lại `embed` toàn bộ 50,000 tài liệu từ đầu, vừa tốn tiền API vừa mất sạch dữ liệu trong vài phút giữa bước `DROP TABLE` và `INSERT`.
+
+Một RAG pipeline đúng chuẩn Data Engineering phải là **incremental & transactional**.
+
+## 2. Bản chất kỹ thuật: Chunking, 4-State Sync & Embedding Adapter
+
+### 2.1 Kiến trúc Máy trạng thái Incremental Sync
+
+```{mermaid}
+flowchart TD
+    Disk["Thư mục nguồn (*.md)"] --> Hash["Tính doc_hash = SHA-256(file)"]
+    DB["Bảng documents (doc_id, doc_hash)"] --> Diff["Đối chiếu tập doc_id & hash"]
+    Hash --> Diff
+    Diff -->|"doc_hash khớp"| Unchanged["UNCHANGED: Bỏ qua (0 re-embed)"]
+    Diff -->|"doc_id mới"| Added["ADDED: Chunk + Embed -> INSERT"]
+    Diff -->|"doc_hash khác"| Modified["MODIFIED: DELETE chunk cũ -> Chunk + Embed -> INSERT"]
+    Diff -->|"Mất trên đĩa"| Deleted["DELETED: DELETE chunks & document"]
+```
+
+Toàn bộ 4 nhánh trên được bọc trong **`BEGIN TRANSACTION ... COMMIT`**. Nếu quá trình re-embed một tài liệu gặp lỗi giữa chừng, lệnh `ROLLBACK` giữ nguyên trạng thái nhất quán trước đó — người dùng đang chat không bao giờ nhìn thấy index bị khuyết nửa chừng.
+
+### 2.2 Tại sao `chunk_markdown` giữ `heading` và `overlap`?
+
+- **Cắt cố định mù (naive fixed-size split):** Có thể cắt đôi một câu đang giải thích giữa hai mục khác hẳn nhau.
+- **Structure-aware + Sliding Window:** Tách theo tiêu đề `#`, `##`, `###` trước, sau đó mới trượt cửa sổ `max_chars=400` với `overlap=60` trong phạm vi từng mục và gắn `heading` vào cả metadata lẫn vector đầu vào. Nhờ vậy mỗi chunk vẫn giữ đủ ngữ cảnh chủ đề.
+
+### 2.3 Công thức Cosine Similarity & Adapter cho Production
+
+Trong DuckDB, mỗi vector $d$ chiều lưu dưới dạng `FLOAT[]` (mảng độ dài biến thiên, tránh lỗi parameter-binding mảng kích thước cố định) và xếp hạng bằng:
+
+$$
+\cos(\mathbf{q}, \mathbf{d}) = \frac{\mathbf{q} \cdot \mathbf{d}}{\|\mathbf{q}\|_2 \, \|\mathbf{d}\|_2}
+$$
+
+Trong khóa học, `HashingEmbedder` sử dụng **feature hashing** băm word tokens + character 3-grams chuẩn hóa L2 để chạy offline 100%, nhanh và deterministic trên GitHub Actions. Khi lên production, bạn chỉ cần viết một class khác implement cùng phương thức `.embed(text: str) -> list[float]` (gọi `bge-m3`, `multilingual-e5`, OpenAI hoặc ONNX local) mà **không phải sửa bất kỳ dòng nào trong `DuckDBVectorStore`**.
+
+Và khi cần tăng độ chính xác cho tên riêng/mã lỗi kỹ thuật, hãy kết hợp **BM25 (keyword)** + **Dense vector** qua **Reciprocal Rank Fusion (RRF)**:
+
+$$
+\text{RRF}(d) = \frac{1}{k + r_{\text{BM25}}(d)} + \frac{1}{k + r_{\text{dense}}(d)}, \quad (k = 60)
+$$
+
+## 3. Thực hành từng bước: Chunking, 3-Phase Sync & Biểu đồ Retrieval
+
+### 3.1 Kiểm tra kết quả `chunk_markdown` trên tài liệu mẫu
+
+```{python}
+from course_pipeline.rag_ingest import chunk_markdown
+from course_pipeline.sample_data import get_sample_data_dir
+
+rag_docs_dir = get_sample_data_dir() / "rag_docs"
+sample_doc = (rag_docs_dir / "03_dedup_minhash.md").read_text(encoding="utf-8")
+chunks = chunk_markdown("03_dedup_minhash.md", sample_doc, max_chars=260, overlap=50)
+
+print(f"Tổng số chunks sinh ra: {len(chunks)}\n")
+for ch in chunks:
+    print(f"- {ch.chunk_id} | heading='{ch.heading}' | len={len(ch.text)} chars | hash={ch.chunk_hash[:10]}...")
+```
+
+### 3.2 Vòng đời 3 lần đồng bộ & Kiểm chứng xóa sạch chunk mồ côi
+
+```{python}
+import shutil
+import tempfile
+from pathlib import Path
+
+import duckdb
+
+from course_pipeline.rag_ingest import DuckDBVectorStore, HashingEmbedder
+
+embedder = HashingEmbedder(dim=64)
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp_path = Path(tmp)
+    work_docs = tmp_path / "rag_docs"
+    shutil.copytree(rag_docs_dir, work_docs)
+    db_path = tmp_path / "rag.duckdb"
+    store = DuckDBVectorStore(db_path)
+
+    s1 = store.sync_directory(work_docs, embedder)
+    print("Lần 1 (Initial)        :", s1)
+
+    s2 = store.sync_directory(work_docs, embedder)
+    print("Lần 2 (Không đổi)      :", s2)
+
+    # Sửa 1 file và xóa hẳn 1 file
+    mod_file = work_docs / "01_parquet_guide.md"
+    mod_file.write_text(
+        mod_file.read_text(encoding="utf-8")
+        + "\n## Tối ưu CI\nParquet Zstd giảm kích thước artifact trên GitHub Actions.\n",
+        encoding="utf-8",
+    )
+    (work_docs / "04_rag_sync.md").unlink()
+
+    s3 = store.sync_directory(work_docs, embedder)
+    print("Lần 3 (Sửa 1 + Xóa 1)  :", s3)
+
+    # Kiểm chứng trực tiếp trong DuckDB rằng không còn chunk nào của 04_rag_sync.md
+    with duckdb.connect(str(db_path), read_only=True) as conn:
+        orphan_cnt = conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE doc_id = '04_rag_sync.md'"
+        ).fetchone()[0]
+    print("Số chunk mồ côi của '04_rag_sync.md' còn lại trong DB:", orphan_cnt)
+
+    # Truy vấn tìm kiếm và vẽ biểu đồ
+    queries = [
+        "MinHash LSH Jaccard deduplication",
+        "DuckDB window functions session latency",
+    ]
+    all_hits = {q: store.search(q, embedder, top_k=3) for q in queries}
+```
+
+### 3.3 Trực quan hóa Top-3 Cosine Similarity cho 2 câu truy vấn
+
+```{python}
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(1, 2, figsize=(11.0, 3.6))
+
+for ax, (query, hits) in zip(axes, all_hits.items(), strict=True):
+    labels = [f"{h['doc_id']}\n({h['heading'][:26]}...)" for h in hits][::-1]
+    scores = [h["score"] for h in hits][::-1]
+    bars = ax.barh(labels, scores, color=["#adb5bd", "#0dcaf0", "#0d6efd"])
+    ax.set_title(f"Query: '{query[:32]}...'", fontsize=9.5)
+    ax.set_xlabel("Cosine Similarity Score")
+    ax.set_xlim(0, 1.0)
+    ax.bar_label(bars, fmt="%.3f", padding=3, fontsize=8.5)
+
+plt.tight_layout()
+plt.show()
+```
+
+### 3.4 Thực hành Hybrid Ranking (Dense + Keyword Overlap via RRF)
+
+Trên dữ liệu kỹ thuật có nhiều tên riêng như `SHA-256`, `MinHash`, `DuckDB` hoặc mã lỗi nội bộ, kết hợp điểm tương đồng vector với thứ hạng từ khóa bằng **Reciprocal Rank Fusion (RRF)** giúp cải thiện rõ rệt độ chính xác top-k:
+
+```{python}
+import re
+
+
+def rrf_hybrid_rank(query: str, dense_hits: list[dict], k: int = 60) -> list[dict]:
+    q_terms = set(re.findall(r"\w+", query.lower()))
+    # Xếp hạng theo số từ khóa khớp (BM25 rút gọn)
+    kw_sorted = sorted(
+        dense_hits,
+        key=lambda h: len(q_terms & set(re.findall(r"\w+", f"{h['heading']} {h['text']}".lower()))),
+        reverse=True,
+    )
+    kw_rank = {h["chunk_id"]: rank for rank, h in enumerate(kw_sorted, start=1)}
+    scored = []
+    for dense_rank, hit in enumerate(dense_hits, start=1):
+        rrf_score = (1.0 / (k + dense_rank)) + (1.0 / (k + kw_rank[hit["chunk_id"]]))
+        scored.append({**hit, "rrf_score": round(rrf_score, 5)})
+    return sorted(scored, key=lambda x: x["rrf_score"], reverse=True)
+
+
+hybrid = rrf_hybrid_rank("MinHash LSH Jaccard deduplication", all_hits["MinHash LSH Jaccard deduplication"])
+for row in hybrid:
+    print(f"- RRF={row['rrf_score']:.5f} | dense={row['score']:.4f} | {row['doc_id']} | {row['heading']}")
+```
+
+::: {.callout-warning}
+## Cạm bẫy & Anti-patterns trên Production
+- **Quên xử lý xóa (`DELETED`):** Gây ra "kiến thức ma" (ghost knowledge) — tài liệu đã gỡ khỏi hệ thống nguồn nhưng chatbot vẫn trích dẫn tự tin.
+- **Đánh giá sai `HashingEmbedder`:** `HashingEmbedder` là công cụ học tập/CI dựa trên khớp từ vựng & n-gram (lexical), không hiểu đồng nghĩa ngữ nghĩa sâu như *xe hơi ↔ ô tô*. Trên production bắt buộc dùng Dense Embedding model thực sự.
+- **Chỉ kiểm tra `mtime` (thời gian sửa file) thay vì `content_hash`:** Khi `git checkout` hoặc copy lại file trên CI runner, toàn bộ `mtime` bị reset khiến hệ thống re-embed lại toàn bộ kho tài liệu một cách vô ích!
+:::
+
+## 4. Bài tập thực hành phân tầng
+
+1. **Cơ bản:** Chạy `uv run python labs/lab07_rag_incremental_sync.py` và đối chiếu kết quả `SyncStats` qua 3 lần sync.
+2. **Trung bình:** Thêm một file mới `05_pydantic_tips.md` vào bản sao tạm của `rag_docs/`, chạy `sync_directory`, rồi truy vấn `"Pydantic schema validation"` để xác nhận chunk mới được tìm thấy ở top-1.
+3. **Nâng cao:** Mở rộng `DuckDBVectorStore` để ghi nhớ thêm cột `chunk_hash` ở mức từng chunk (chunk-level diffing): nếu sửa chỉ 1 mục trong file Markdown dài 50 trang, chỉ re-embed đúng các chunk có `chunk_hash` thay đổi thay vì toàn bộ file! Kiểm chứng bằng `uv run pytest tests/test_rag_ingest.py`.
+
+## 5. Tóm tắt nhanh (Key Takeaways)
+
+- Hệ thống RAG cần một **incremental sync pipeline** hoàn chỉnh với 4 trạng thái (`added`, `modified`, `deleted`, `unchanged`) dựa trên `content_hash`, không bao giờ dựa vào `mtime`.
+- Mọi thao tác xóa chunk cũ và chèn chunk mới phải nằm trong **transaction** để tránh gián đoạn truy vấn.
+- Tách bạch interface `Embedder` giúp kiểm thử toàn bộ logic RAG pipeline nhanh, offline và ổn định trên GitHub Actions.

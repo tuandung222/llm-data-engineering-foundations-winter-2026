@@ -1,0 +1,70 @@
+---
+title: "Data Quality Report — Capstone Pipeline"
+subtitle: "Báo cáo tự động sinh cho lần chạy 2026-12-19"
+---
+
+::: {.callout-note}
+**Run ID:** `capstone-2026-12-19` · **Ngày dữ liệu:** `2026-12-19` · **Thời điểm sinh:** `2026-12-20 13:12:34 UTC`
+
+Báo cáo này được sinh tự động bởi `python -m course_pipeline.capstone`
+và xuất bản lên GitHub Pages qua GitHub Actions.
+:::
+
+## 1. Phễu làm sạch dữ liệu LLM (Curation Funnel)
+
+| Bước xử lý | Số bản ghi bị loại | Số bản ghi còn lại |
+| --- | ---: | ---: |
+| Dữ liệu đầu vào (`raw_corpus.jsonl`) | — | 120 |
+| Heuristic Quality Filter | 12 | 108 |
+| Exact Deduplication (SHA-256) | 10 | 98 |
+| Near-Deduplication (MinHash LSH) | 23 | 75 |
+| Contamination Check (`eval_benchmark`) | 8 | 67 |
+| **Đầu ra cuối (SFT-ready)** | — | **67 (55.83%)** |
+
+### Chi tiết lý do loại ở Heuristic Filter
+
+| Lý do (`reason`) | Số lượng |
+| --- | ---: |
+| `high_symbol_ratio` | 2 |
+| `repetitive_lines` | 3 |
+| `too_few_words` | 2 |
+| `too_short` | 5 |
+
+### Tổng hợp che giấu PII
+
+Số bản ghi chứa PII đã được che: **8**
+
+| Loại PII | Số vị trí đã thay thế |
+| --- | ---: |
+| `api_key` | 6 |
+| `email` | 6 |
+| `id_number` | 4 |
+| `phone` | 6 |
+
+## 2. Xác thực Schema & Dấu vân tay Dataset (Manifest)
+
+| Thuộc tính | Giá trị |
+| --- | --- |
+| Số bản ghi SFT hợp lệ (Pydantic v2) | **67** |
+| Số bản ghi bị từ chối | 0 |
+| Tệp đầu ra | `sft_dataset.parquet` |
+| Content SHA-256 | `a3c83581a14620dc5ba4e5434914a804bb7f31062c1402069f485c8ecec939b8` |
+
+## 3. Phân tích LLM Telemetry Logs (DuckDB)
+
+| Model | Requests | Tỷ lệ lỗi | Latency TB | Latency P95 | Tổng tokens | Chi phí (USD) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `claude-3-5-sonnet` | 51 | 19.61% | 866.2 ms | 1341.0 ms | 61,046 | `$0.3837` |
+| `llama-3.1-70b` | 48 | 8.33% | 592.3 ms | 796.1 ms | 51,129 | `$0.0356` |
+| `gpt-4o-mini` | 51 | 17.65% | 541.7 ms | 1440.5 ms | 55,543 | `$0.0164` |
+
+## 4. Đồng bộ RAG Knowledge Base (Incremental Sync)
+
+| Chỉ số | Giá trị |
+| --- | ---: |
+| Tài liệu thêm mới (`added_docs`) | 4 |
+| Tài liệu cập nhật (`modified_docs`) | 0 |
+| Tài liệu đã xóa (`deleted_docs`) | 0 |
+| Tài liệu giữ nguyên (`unchanged_docs`) | 0 |
+| Chunk mới đã embed (`embedded_chunks`) | 8 |
+| Tổng số chunk trong index (`total_chunks`) | **8** |

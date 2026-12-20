@@ -1,0 +1,101 @@
+---
+title: "Data Engineering thực chiến cho NLP/LLM Data Scientist"
+subtitle: "Từ dữ liệu thô hỗn tạp đến SFT Dataset sạch, RAG Pipeline sống và CI/CD DataOps trên GitHub Actions"
+---
+
+::: {.callout-note}
+## Triết lý khóa học
+Một NLP/LLM Data Scientist **không cần** phải trở thành Data Engineer vận hành cụm Kafka hay Spark hàng trăm node. Nhưng để không bị nghẽn cổ chai ở mỗi vòng lặp fine-tuning hay triển khai RAG, bạn **bắt buộc** phải làm chủ vùng giao thoa: **lưu trữ tối ưu, SQL phân tích log, xử lý song song ngoài Pandas, curation đặc thù LLM, data contract và pipeline chạy lại được (idempotent)**.
+:::
+
+## 1. Bối cảnh: Vì sao Data Engineering quyết định trần chất lượng của LLM?
+
+Trong các dự án NLP/LLM thực tế (từ pre-training, supervised fine-tuning đến hệ thống RAG doanh nghiệp), 70–80% thời gian kỹ thuật không nằm ở việc thay đổi hàm loss hay chỉnh learning rate, mà nằm ở các câu hỏi dữ liệu rất thực tế:
+
+- Vì sao tập log chat 40 GB làm `pandas.read_json()` sập OOM trên máy 16 GB RAM?
+- Vì sao độ trễ trung bình API chỉ `550 ms` nhưng khách hàng vẫn phàn nàn ứng dụng treo (do P95/P99 timeout)?
+- Vì sao điểm benchmark nội bộ tăng vọt nhưng lên production mô hình lại lặp lại văn bản rác và vô tình lộ số điện thoại người dùng?
+- Vì sao tài liệu chính sách cũ đã xóa khỏi thư mục nguồn nhưng chatbot RAG vẫn trả lời theo quy định cũ?
+
+Khóa học này giải quyết trọn vẹn 4 bài toán đó bằng **kiến trúc local-first**: mọi ví dụ, biểu đồ và pipeline đều chạy thật trên CPU laptop và GitHub Actions runner miễn phí, không cần GPU hay tài khoản cloud trả phí.
+
+## 2. Ranh giới trách nhiệm: NLP/LLM DS nên học gì & để lại gì cho DE/Platform?
+
+| Miền kiến thức | NLP/LLM Data Scientist cần nắm vững | Thường để team DE / Platform chuyên trách |
+| --- | --- | --- |
+| **Định dạng & Lưu trữ** | JSONL vs Parquet (Zstd) vs Arrow IPC, streaming đọc theo batch, Hive partitioning theo ngày | Thiết kế cấu trúc Data Lakehouse đa vùng (Bronze/Silver/Gold) toàn công ty |
+| **Truy vấn & Phân tích** | DuckDB SQL, CTE, Window Functions (`LAG`, `ROW_NUMBER`, `SUM OVER`), tính P95/P99 latency & chi phí token | Vận hành data warehouse phân tán, quản trị phân quyền RBAC/IAM cấp tổ chức |
+| **Xử lý quy mô lớn** | Polars Lazy API (pushdown, đa luồng Rust), hiểu khi nào chuyển sang Ray Data | Quản trị cụm Kubernetes/Spark/YARN, tối ưu shuffle mạng quy mô petabyte |
+| **Data Curation LLM** | Heuristic filter, Exact/MinHash LSH dedup, chặn data contamination, che PII trước khi train | Xây hệ thống ingestion Kafka/Flink streaming real-time độ trễ mili-giây |
+| **Chất lượng & Độ tin cậy** | Pydantic v2 schema contract, SHA-256 manifest, idempotency, checkpoint/resume, atomic writes | Thiết lập observability stack toàn công ty (Datadog/Prometheus/PagerDuty) |
+| **RAG Data Pipeline** | Chunking giữ heading metadata, incremental sync theo content hash, xử lý xóa/sửa trong transaction | Vận hành cụm Vector DB multi-region high-availability |
+
+## 3. Kiến trúc hệ thống Local-First của khóa học
+
+```{mermaid}
+flowchart LR
+    Raw["Raw Corpus & Logs<br/>(JSONL / Markdown)"] --> Fmt["Module 01: PyArrow<br/>Parquet Zstd & Arrow IPC"]
+    Raw --> Duck["Module 02: DuckDB<br/>SQL, Window & Partitioning"]
+    Raw --> Polars["Module 03: Polars Lazy<br/>Clean & Token Estimate"]
+    Polars --> Curate["Module 04: Curation Funnel<br/>Filter, MinHash LSH, PII, Eval Check"]
+    Curate --> Schema["Module 05: Pydantic v2<br/>Schema Contract & SHA-256 Manifest"]
+    Schema --> SFT["SFT Dataset<br/>(sft_dataset.parquet)"]
+    Raw --> RAG["Module 07: RAG Sync<br/>Chunking & DuckDB FLOAT[]"]
+    Duck --> Caps["Module 06 & 08: DAG Orchestrator<br/>Idempotent, Atomic, GitHub Actions"]
+    SFT --> Caps
+    RAG --> Caps
+    Caps --> Report["Automated Quality Report<br/>(GitHub Pages)"]
+```
+
+### Lý do chọn từng công cụ trong stack
+
+- **PyArrow & Parquet (Zstd):** Chuẩn công nghiệp cho lưu trữ dữ liệu dạng cột; nén mạnh văn bản và đọc chọn lọc từng cột (projection pushdown).
+- **DuckDB:** Cơ sở dữ liệu OLAP nhúng không cần server, chạy SQL trực tiếp trên JSONL/Parquet và hỗ trợ sẵn `list_cosine_similarity` cho vector `FLOAT[]`.
+- **Polars:** Engine xử lý bảng viết bằng Rust dùng bộ nhớ Arrow, tối ưu Lazy query plan tự động và tận dụng đa nhân CPU.
+- **`datasketch` (MinHash LSH):** Thư viện chuẩn minh họa khử trùng lặp gần đúng ở độ phức tạp dưới $O(n^2)$.
+- **Pydantic v2:** Ràng buộc hợp đồng dữ liệu (data contract) nhanh nhờ lõi Rust `pydantic-core`, tách bạch bản ghi lỗi vào Dead-Letter Queue (DLQ).
+- **Quarto + GitHub Actions:** Biến mã nguồn bài giảng thành tài liệu web + slide Reveal.js + pipeline kiểm thử và báo cáo chạy tự động theo lịch cron.
+
+## 4. Lộ trình 8 Module (~18 giờ học & thực hành)
+
+| Tuần / Chặng | Module | Nội dung trọng tâm | Thời lượng dự kiến |
+| --- | --- | --- | --- |
+| **Chặng 1: Nền tảng** | [01 — Storage & Formats](docs/01-formats-storage.qmd) | Cấu trúc vật lý Parquet (Row Group, Column Chunk), Arrow zero-copy, streaming batch | ~2.0 giờ |
+| | [02 — SQL thực chiến với DuckDB](docs/02-sql-duckdb.qmd) | OLAP tại chỗ, P50/P95/P99, Window Functions theo phiên chat, Hive partitioning | ~2.5 giờ |
+| | [03 — Polars Lazy API](docs/03-polars-lazy.qmd) | Lazy vs Eager, Predicate/Projection Pushdown, ước lượng token, ma trận chọn engine | ~2.0 giờ |
+| **Chặng 2: Chất lượng LLM** | [04 — Data Curation cho LLM](docs/04-llm-curation.qmd) | Phễu chi phí tăng dần, toán học MinHash LSH (S-curve), contamination n-gram, PII | ~3.0 giờ |
+| | [05 — Schema & Versioning](docs/05-schemas-versioning.qmd) | Pydantic v2 validator, mẫu DLQ, content SHA-256 & DatasetManifest | ~2.0 giờ |
+| **Chặng 3: Production** | [06 — Orchestration & Reliability](docs/06-orchestration-reliability.qmd) | DAG topological sort, idempotency, checkpoint/resume, POSIX atomic write (`os.replace`) | ~2.0 giờ |
+| | [07 — RAG Incremental Sync](docs/07-rag-incremental-sync.qmd) | Chunking theo heading, state machine 4 trạng thái (add/mod/del/skip), RRF hybrid search | ~2.5 giờ |
+| **Chặng 4: Tích hợp** | [08 — Capstone & CI/CD DataOps](docs/08-capstone-e2e.qmd) | Ghép DAG hoàn chỉnh, Quality Gates, giải phẫu 4 GitHub Actions workflows | ~2.0 giờ |
+
+## 5. Hướng dẫn cài đặt & thực hành nhanh
+
+::: {.callout-tip}
+## Chạy trên máy cá nhân hoặc GitHub Codespaces
+
+1. **Khởi tạo môi trường Python 3.12 với `uv`:**
+   ```bash
+   uv sync
+   ```
+2. **Tái tạo dữ liệu mẫu deterministic (nếu cần reset):**
+   ```bash
+   make generate-data
+   ```
+3. **Chạy 4 bài lab độc lập & toàn bộ bộ kiểm thử `pytest`:**
+   ```bash
+   make labs
+   make test
+   ```
+4. **Chạy Capstone pipeline & xem báo cáo tự động:**
+   ```bash
+   make capstone
+   QUARTO_PYTHON=.venv/bin/python quarto preview
+   ```
+:::
+
+## 6. Câu hỏi thường gặp (FAQ)
+
+- **Tôi dùng máy Windows/macOS/Linux đều chạy được chứ?** Có. Toàn bộ thư viện (`duckdb`, `polars`, `pyarrow`, `pydantic`, `datasketch`) đều có pre-built wheel cho cả 3 hệ điều hành và chạy thuần CPU.
+- **Nếu muốn đưa code trong repo lên dữ liệu thật (hàng triệu dòng) thì cần sửa gì?** Bạn giữ nguyên tư duy thiết kế (phễu curation, schema contract, atomic write, incremental sync) và thay nguồn đọc sang S3/GCS, thay `HashingEmbedder` bằng model embedding thực (như `bge-m3` hoặc API), và đưa `PipelineRunner` lên Prefect/Dagster nếu cần phân tán.
+- **Vì sao mọi script trong bài giảng đều dùng `get_sample_data_dir()` thay vì `"data/sample/..."`?** Vì Quarto chạy mỗi tệp `.qmd` với thư mục làm việc hiện hành (`cwd`) là thư mục chứa tệp đó (`docs/`), nên đường dẫn tương đối kiểu `"data/sample/..."` sẽ lỗi `FileNotFoundError`. Hàm `get_project_root()` tự dò ngược lên `pyproject.toml` giúp code chạy đúng từ mọi vị trí.
