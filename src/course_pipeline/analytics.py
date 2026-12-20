@@ -68,7 +68,7 @@ def compute_session_metrics(logs_path: Path, top_n: int = 10) -> list[dict[str, 
         turn_gaps AS (
             SELECT
                 *,
-                COALESCE(EPOCH(ts - prev_ts), 0.0) AS gap_seconds
+                EPOCH(ts - prev_ts) AS gap_seconds
             FROM ordered_turns
         )
         SELECT
@@ -76,7 +76,7 @@ def compute_session_metrics(logs_path: Path, top_n: int = 10) -> list[dict[str, 
             ANY_VALUE(user_id) AS user_id,
             COUNT(*) AS turns,
             MAX(cumulative_tokens) AS session_tokens,
-            ROUND(AVG(NULLIF(gap_seconds, 0.0)), 1) AS avg_gap_seconds,
+            ROUND(AVG(gap_seconds), 1) AS avg_gap_seconds,
             ROUND(SUM(cost_usd), 5) AS session_cost_usd
         FROM turn_gaps
         GROUP BY session_id

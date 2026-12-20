@@ -128,3 +128,18 @@ def test_full_curation_funnel_invariants() -> None:
     for rec in cleaned:
         assert "user42@example.com" not in rec["text"]
         assert "sk-demo1234567890abcdef" not in rec["text"]
+
+
+def test_vietnamese_nfd_handled_cleanly() -> None:
+    import unicodedata
+
+    nfc_text = "Hệ thống xử lý tiếng Việt rất hiệu quả nhờ chuẩn hóa dữ liệu và kiểm thử tự động!"
+    nfd_text = unicodedata.normalize("NFD", nfc_text)
+    assert nfd_text != nfc_text
+
+    assert check_quality(nfd_text) == (True, "ok")
+    unique, exact_removed = exact_deduplicate([{"text": nfc_text}, {"text": nfd_text}])
+    assert exact_removed == 1 and len(unique) == 1
+
+    clean, contam_removed = filter_contaminated([{"text": nfd_text}], [nfc_text], ngram_size=5)
+    assert contam_removed == 1 and clean == []

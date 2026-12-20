@@ -86,25 +86,51 @@ for doc_id in sorted(set(existing) - set(disk_files)):
 
 ```python
 # Trích từ src/course_pipeline/rag_ingest.py
-def search(self, query: str, embedder: HashingEmbedder, top_k: int = 3) -> list[dict[str, Any]]:
-    """Retrieve top-k chunks ranked by DuckDB ``list_cosine_similarity``."""
-    query_vec = embedder.embed(query)
-    with duckdb.connect(str(self.db_path), read_only=True) as conn:
-        rows = conn.execute(
-            """
-            SELECT chunk_id, doc_id, heading, text,
-                   ROUND(list_cosine_similarity(embedding, ?::FLOAT[]), 4) AS score
-            FROM chunks
-            ORDER BY score DESC
-            LIMIT ?
-            """,
-            [query_vec, int(top_k)],
-        ).fetchall()
+    def search(
+        self,
+        query: str,
+        embedder: HashingEmbedder,
+        top_k: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Retrieve top-k chunks ranked by DuckDB ``list_cosine_similarity``."""
+        query_vec = embedder.embed(query)
+        if all(v == 0.0 for v in query_vec):
+            return []
+        with duckdb.connect(str(self.db_path), read_only=True) as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    chunk_id,
+                    doc_id,
+                    heading,
+                    text,
+                    ROUND(list_cosine_similarity(embedding, ?::FLOAT[]), 4) AS score
+                FROM chunks
+                ORDER BY score DESC
+                LIMIT ?
+                """,
+                [query_vec, int(top_k)],
+            ).fetchall()
+
+        return [
+            {
+                "chunk_id": row[0],
+                "doc_id": row[1],
+                "heading": row[2],
+                "text": row[3],
+                "score": 0.0
+                if (row[4] is None or math.isnan(float(row[4])))
+                else float(row[4]),
+            }
+            for row in rows
+        ]
 ```
 
 Chi tiết đáng lưu ý:
+- Chốt chặn `if all(v == 0.0 for v in query_vec): return []` và kiểm tra `math.isnan(...)` ngăn truy vấn toàn dấu câu (`"!!!"`) gây chia 0 trả về `NaN` và nổi lên hạng 1!
 - Mở kết nối tìm kiếm với `read_only=True` tránh giữ khóa ghi không cần thiết.
-- Dùng `FLOAT[]` (biến thiên) kết hợp ép kiểu `?::FLOAT[]` tương thích sạch trên cả DuckDB 1.x lẫn 2.x mà không dính lỗi ràng buộc kích thước cố định `FLOAT[64]`.
+- `FLOAT[]` (mảng biến thiên) và `FLOAT[N]` (kích thước cố định) đều chạy sạch trên DuckDB 2.0; **lưu ý khi bật chỉ mục ANN `vss` (HNSW)** thì bắt buộc khai báo `FLOAT[N]` cố định.
+- **Brute-force vs ANN:** `list_cosine_similarity` quét tuyến tính $O(N \cdot d)$ — rất nhanh với vài nghìn đến vài chục nghìn chunk trên CPU. Ở quy mô hàng triệu chunk, cần chuyển sang chỉ mục **ANN** (`HNSW` / `IVF`) như DuckDB `vss`, `pgvector`, Qdrant hoặc Milvus.
 - Vì sao không dùng `mtime` của tệp để kiểm tra thay đổi? Khi chạy `git checkout` trên CI runner, toàn bộ `mtime` được cập nhật về thời điểm checkout dù nội dung không hề đổi -> băm SHA-256 tránh toàn bộ việc re-embed thừa.
 
 ## 4. Thực nghiệm chạy thật
@@ -175,7 +201,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("Số chunk mồ côi của '04_rag_sync.md' còn lại trong DB:", orphan_cnt)
 
     queries = [
-        "MinHash LSH Jaccard deduplication",
+        "khử trùng lặp MinHash window function",
         "DuckDB window functions session latency",
     ]
     all_hits = {q: store.search(q, embedder, top_k=3) for q in queries}
@@ -222,15 +248,14 @@ def rrf_hybrid_rank(query: str, dense_hits: list[dict], k: int = 60) -> list[dic
     return sorted(scored, key=lambda x: x["rrf_score"], reverse=True)
 
 
-hybrid = rrf_hybrid_rank(
-    "MinHash LSH Jaccard deduplication",
-    all_hits["MinHash LSH Jaccard deduplication"],
-)
+rrf_query = "khử trùng lặp MinHash window function"
+hybrid = rrf_hybrid_rank(rrf_query, all_hits[rrf_query])
+print(f"Query hybrid: '{rrf_query}'")
 for row in hybrid:
     print(f"- RRF={row['rrf_score']:.5f} | dense={row['score']:.4f} | {row['doc_id']} | {row['heading']}")
 ```
 
-**Điều cần quan sát:** Chunk đứng hạng 1 ở cả hai bảng xếp hạng nhận điểm **`RRF = 0.03279`** — khớp chính xác với phép tính tay $2/61 = 0.0327868\dots$ ở mục 2.4! Lưu ý đây là demo trên 3 ứng viên (`dense_hits`); trong hệ thống thực tế, bạn lấy top-K rộng hơn (ví dụ 50 ứng viên từ dense + 50 từ BM25 độc lập — Robertson & Zaragoza, 2009) rồi mới hợp nhất RRF.
+**Điều cần quan sát:** Khác với truy vấn thuần từ khóa, ở truy vấn lai tiếng Việt–Anh này, **dense ranking** xếp `Near-deduplication với MinHash LSH` hạng 1 còn `Exact deduplication` hạng 2; trong khi **keyword ranking** lại xếp `Exact deduplication` cao hơn vì khớp nhiều từ đơn hơn. **RRF (`k=60`)** cân bằng hai bảng xếp hạng độc lập (nếu hai nguồn đồng hạng 1 thì đạt `2/61 ≈ 0.03279`; khi lệch hạng `1 + 2` thì `1/61 + 1/62 ≈ 0.03252`). Lưu ý đây là demo trên 3 ứng viên (`dense_hits`); trong hệ thống thực tế, bạn lấy top-K rộng hơn (ví dụ 50 ứng viên từ dense + 50 từ BM25 độc lập — Robertson & Zaragoza, 2009) rồi mới hợp nhất RRF.
 
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện
@@ -272,3 +297,10 @@ for row in hybrid:
 - ⭐ **Lewis, P. et al. (2020).** *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*. NeurIPS.
 - ⭐ **Cormack, G. V., Clarke, C. L. A. & Buettcher, S. (2009).** *Reciprocal Rank Fusion Outperforms Condorcet and Individual Rank Learning Methods*. SIGIR.
 - **Robertson, S. & Zaragoza, H. (2009).** *The Probabilistic Relevance Framework: BM25 and Beyond*. Foundations and Trends in Information Retrieval.
+
+## 8. Góc tiếng Việt
+
+Với hệ thống RAG tiếng Việt, 3 chi tiết sau quyết định chất lượng truy xuất thực tế:
+1. **Chuẩn hóa Unicode NFC trước khi chunk & embed:** `HashingEmbedder` đã ép `unicodedata.normalize("NFC", ...)` để truy vấn NFD (từ macOS/PDF) vẫn khớp tài liệu NFC đã index.
+2. **Tách từ cho BM25 / từ khóa:** Python `\w+` tách theo *âm tiết* rời (`dữ`, `liệu`) thay vì từ ghép (`dữ_liệu`), nên dễ nhiễu với các âm tiết phổ biến. Trong production, cân nhắc kết hợp bộ tách từ tiếng Việt (như `underthesea`/`pyvi`) hoặc n-gram cho nhánh BM25.
+3. **Ngân sách chunk & embedding đa ngôn ngữ:** Chọn `max_chars` theo tokenizer thật (tránh cắt đôi từ/câu) và ưu tiên dense model hỗ trợ tốt tiếng Việt (ví dụ `bge-m3`, `multilingual-e5`) thay cho model chỉ train tiếng Anh.

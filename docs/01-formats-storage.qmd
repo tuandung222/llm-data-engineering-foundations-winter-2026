@@ -3,7 +3,7 @@ title: "Module 01 — Storage & Data Formats cho NLP/LLM"
 subtitle: "Bố cục vật lý Row-oriented vs Columnar, giải phẫu Parquet, Arrow IPC và streaming O(batch_size)"
 ---
 
-> **Trình độ** cơ bản–trung cấp · **Thời lượng** ~2.5 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Python cơ bản (`json`, `pathlib`) · **Môi trường** CPU (Python 3.12, `pyarrow`)
+> **Trình độ** cơ bản–trung cấp · **Thời lượng** ~2.0 giờ (đọc + thực hành) · **Kiến thức tiên quyết** Python cơ bản (`json`, `pathlib`) · **Môi trường** CPU (Python 3.11–3.13, `pyarrow`)
 
 ::: {.callout-note}
 ## Mục tiêu bài học
@@ -20,7 +20,7 @@ Mọi pipeline dữ liệu NLP/LLM đều phải giải quyết cùng một câu
 
 Hai lựa chọn quen thuộc ở giai đoạn thử nghiệm nhỏ nhanh chóng bộc lộ hạn chế cấu trúc khi dữ liệu mở rộng:
 
-1. **CSV không an toàn với văn bản tự do:** Dữ liệu prompt/response chứa dấu phẩy, dấu ngoặc kép, ký tự xuống dòng `\n` và cấu trúc lồng nhau (`messages: list[dict]`). CSV không có kiểu dữ liệu tường minh (mọi thứ là chuỗi) và phụ thuộc hoàn toàn vào quy tắc escape trích dẫn.
+1. **CSV kém an toàn và thiếu schema cho văn bản tự do:** Theo RFC 4180, CSV vẫn có thể bọc dấu phẩy/xuống dòng `\n` trong cặp ngoặc kép, nhưng các công cụ UNIX hướng dòng (`wc -l`, `split`) sẽ đếm sai số dòng; giữa các công cụ cũng hay lệch quy ước escape (`""` vs `\"`), CSV không có kiểu dữ liệu tường minh (mọi thứ là chuỗi) và không hỗ trợ cấu trúc lồng nhau (`messages: list[dict]`) gốc.
 2. **Đọc toàn bộ JSONL vào bộ nhớ Python không mở rộng được:** Mỗi dòng JSONL là văn bản tự mô tả lặp lại tên khóa (`"prompt"`, `"response"`, `"source"`, ...). Khi parse toàn bộ vào `list[dict]` hoặc DataFrame thuần Python, mỗi chuỗi và từ điển đều phát sinh chi phí object header; ngoài ra, để tính một thống kê đơn giản trên một cột (ví dụ độ dài `id`), parser vẫn phải giải mã toàn bộ các byte của cột văn bản dài nằm xen kẽ trên dòng.
 
 Bài học này phân tích cơ chế lưu trữ ở tầng thấp của **JSONL**, **CSV**, **Apache Parquet** và **Apache Arrow IPC**, đồng thời đo đạc thực nghiệm trực tiếp trên tập mẫu `data/sample/raw_corpus.jsonl` (120 bản ghi song ngữ Việt–Anh).
@@ -85,16 +85,16 @@ Khi *đọc*, reader thực hiện theo 3 bước:
 
 ## 3. Tính tay nhanh chi phí mã hóa & lưu trữ
 
-Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân biệt (`community_vi`, `docs_en`, `web_crawl`, `support_chat` — trung bình 11 bytes/giá trị):
+Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân biệt (`community_vi` 12 B, `docs_en` 7 B, `web_crawl` 9 B, `support_chat` 12 B — trung bình **10.0 bytes/giá trị**):
 
-- **Không dùng Dictionary (JSONL lặp cả khóa lẫn giá trị):** riêng giá trị tốn $\approx 1{,}100{,}000\text{ B}$, cộng tên khóa `"source": "",` ($\approx 13\text{ B/dòng}$) thành khoảng **2.4 MB** cho một cột đơn lẻ.
-- **Dùng Dictionary Encoding + Bit-packing (Parquet):** lưu bảng từ điển 4 chuỗi ($\approx 44\text{ B}$), và mỗi dòng chỉ lưu một chỉ số nguyên **2 bits** (vì $\lceil \log_2 4 \rceil = 2$). Phần dữ liệu chỉ số tốn $100{,}000 \times 2 / 8 = 25{,}000\text{ B}$ ($\approx 25\text{ KB}$) — trước cả bước nén Zstd!
+- **Không dùng Dictionary (JSONL lặp cả khóa lẫn giá trị):** riêng giá trị tốn $\approx 1{,}000{,}000\text{ B}$, cộng tên khóa `"source": "",` ($\approx 13\text{ B/dòng}$) thành khoảng **2.3 MB** cho một cột đơn lẻ.
+- **Dùng Dictionary Encoding + Bit-packing (Parquet):** lưu bảng từ điển 4 chuỗi ($40\text{ B}$ dữ liệu chuỗi gốc, cộng $4 \times 4\text{ B}$ tiền tố độ dài thành $56\text{ B}$ ở mã hóa `PLAIN` `BYTE_ARRAY`), và mỗi dòng chỉ lưu một chỉ số nguyên **2 bits** (vì $\lceil \log_2 4 \rceil = 2$). Phần dữ liệu chỉ số tốn $100{,}000 \times 2 / 8 = 25{,}000\text{ B}$ ($\approx 25\text{ KB}$) — trước cả bước nén Zstd!
 
 > **Lưu ý về dữ liệu nhỏ:** Ở tập mẫu chỉ có 120 dòng, sau khi Dictionary Encoding nén cột `source` và `meta_tag` xuống còn khoảng 180–240 bytes, lớp nén Zstd phía sau có thể không nén thêm được nữa (thậm chí nhỉnh hơn vài byte do frame header của Zstd). Điều này hoàn toàn bình thường và sẽ thấy rõ trong thực nghiệm mục 5.
 
 ## 4. Giải phẫu mã nguồn (Code Walkthrough)
 
-Mô-đun [formats.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/formats.py) cung cấp hai khối chức năng chính: benchmark 4 định dạng bằng PyArrow và đọc streaming JSONL theo batch cố định.
+Mô-đun [`src/course_pipeline/formats.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/formats.py) cung cấp hai khối chức năng chính: benchmark 4 định dạng bằng PyArrow (trung vị 5 lần lặp sau 1 lần warmup, serialize từ cùng `pa.Table` trong RAM và đọc Arrow IPC qua `pa.memory_map`) và đọc streaming JSONL theo batch cố định.
 
 ```python
 # Trích từ src/course_pipeline/formats.py
@@ -125,11 +125,25 @@ Phân tích độ phức tạp và chi tiết kỹ thuật:
 
 ```python
 # Trích từ src/course_pipeline/formats.py
-pa_parquet.write_table(table, parquet_out, compression="zstd")
-
-with pa_ipc.new_file(arrow_out, table.schema) as writer:
-    writer.write_table(table)
+    pa_parquet.write_table(table, parquet_out, compression="zstd")
+    # ...
+    with pa_ipc.new_file(arrow_out, table.schema) as writer:
+        writer.write_table(table)
 ```
+
+```python
+# Trích từ src/course_pipeline/formats.py
+    def _write_jsonl(path: Path) -> None:
+        lines = [json.dumps(row, ensure_ascii=False) for row in table.to_pylist()]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # ...
+    def _read_arrow(path: Path) -> pa.Table:
+        with pa.memory_map(str(path), "r") as source, pa_ipc.open_file(source) as reader:
+            return reader.read_all()
+```
+
+- `_write_jsonl` serialize trực tiếp từ `table.to_pylist()` để đảm bảo so sánh công bằng với CSV, Parquet và Arrow IPC (đều serialize từ cùng `pa.Table`).
+- `pa.memory_map` ánh xạ trực tiếp tệp Arrow IPC vào không gian địa chỉ tiến trình (*zero-copy mmap*), tránh copy byte thừa ở user-space.
 
 - `compression="zstd"` cân bằng tốt giữa tỷ lệ nén cao cho văn bản và tốc độ giải nén.
 - `pa_ipc.new_file(...)` ghi định dạng Arrow IPC file (random access theo record batch, khác với `new_stream` chỉ đọc tuần tự).
@@ -171,7 +185,7 @@ with tempfile.TemporaryDirectory() as tmp:
 ```
 
 **Điều cần quan sát:**
-- Các cột cardinality thấp (`source`, `meta_tag`) có kích thước `raw` rất nhỏ (chỉ khoảng hai trăm bytes) vì **Dictionary Encoding** đã thay toàn bộ chuỗi lặp bằng chỉ số nguyên *trước* bước Zstd; do đó riêng lớp Zstd đạt tỷ lệ xấp xỉ `~1.0x` (thậm chí slightly `< 1.0x` ở `meta_tag` do Zstd frame header).
+- Các cột cardinality thấp (`source`, `meta_tag`) có kích thước `raw` rất nhỏ (chỉ khoảng hai trăm bytes) vì **Dictionary Encoding** đã thay toàn bộ chuỗi lặp bằng chỉ số nguyên *trước* bước Zstd; do đó riêng lớp Zstd đạt tỷ lệ xấp xỉ `~1.0x` (thậm chí hơi nhỏ hơn `1.0x` ở `meta_tag` do Zstd frame header).
 - Các cột văn bản dài (`prompt`, `response`, `text`) không nén tốt bằng dictionary nên bước Zstd đảm nhận việc nén chính, đạt tỷ lệ xấp xỉ **4.7×–6.7×**.
 
 ### 5.2 Đo kiểm Projection Pushdown (đọc 2 cột vs đọc đủ 6 cột)
@@ -243,7 +257,7 @@ plt.tight_layout()
 plt.show()
 ```
 
-**Điều cần quan sát:** `parquet_zstd` chỉ chiếm ~15% kích thước so với `jsonl` (`16.94 KB` so với `111.38 KB`). `arrow_ipc` giữ kích thước gần với dữ liệu thô (`105.58 KB`) vì không nén sâu mặc định, đổi lại thời gian đọc rất thấp nhờ không phải parse text hay giải nén mạnh.
+**Điều cần quan sát:** `parquet_zstd` chỉ chiếm ~15% kích thước so với `jsonl` (`16.94 KB` so với `111.38 KB`). `arrow_ipc` giữ kích thước gần với dữ liệu thô (`105.58 KB`) vì mặc định không nén sâu. Trên tệp mẫu quá nhỏ (`120` dòng, `~100 KB`), chi phí gọi API Python/PyArrow và ánh xạ `mmap` chiếm phần lớn thời gian nên thời gian đọc 4 định dạng chỉ quanh `1–3 ms` (lợi thế zero-copy của Arrow IPC bộc lộ rõ ở dữ liệu hàng trăm MB đến hàng GB, nơi chi phí giải nén Zstd và parse JSON chiếm ưu thế).
 
 ### 5.4 Thực nghiệm streaming JSONL theo batch cố định
 

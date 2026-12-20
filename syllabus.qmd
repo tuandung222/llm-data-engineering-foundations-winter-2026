@@ -20,13 +20,13 @@ subtitle: "Lộ trình 8 Module, bài tập phân tầng và bảng tự kiểm 
 - **Thử thách mở rộng:** So sánh nén `zstd` vs `snappy` vs `gzip` trên cột text dài và đọc streaming file JSONL theo batch cố định 16/64 dòng.
 
 ### Module 02 — SQL thực chiến trên LLM Logs với DuckDB (~2.5 giờ)
-- **Mục tiêu:** Sử dụng DuckDB in-process OLAP; tính P50/P95/P99 latency (`quantile_cont`) và error rate bằng `FILTER (WHERE ...)`; viết CTE + Window Functions (`ROW_NUMBER`, `SUM OVER`, `LAG`) theo phiên hội thoại; xuất Hive-style partitioned Parquet (`event_date=...`).
+- **Mục tiêu:** Sử dụng DuckDB in-process OLAP; tính P50/P95 latency (`quantile_cont`) và error rate bằng `FILTER (WHERE ...)`; viết CTE + Window Functions (`ROW_NUMBER`, `SUM OVER`, `LAG`) theo phiên hội thoại; xuất Hive-style partitioned Parquet (`event_date=...`).
 - **Code & Lab:** `src/course_pipeline/analytics.py`, `labs/lab02_duckdb_llm_logs.py`.
 - **Thực hành bắt buộc:** Phân tích KPI của 3 model và xác định top 5 phiên chat tốn nhiều token nhất.
 - **Thử thách mở rộng:** Chạy `EXPLAIN` kiểm tra partition pruning khi lọc 1 ngày duy nhất trên thư mục `logs_partitioned/`.
 
 ### Module 03 — Xử lý dữ liệu lớn với Polars Lazy API (~2.0 giờ)
-- **Mục tiêu:** Phân biệt Eager vs Lazy execution; đọc kế hoạch thực thi (`explain(optimized=True)`) để thấy Predicate & Projection Pushdown; dùng đúng API Polars 1.x (`pl.len()`, `str.len_chars()`, `group_by()`).
+- **Mục tiêu:** Phân biệt Eager vs Lazy execution; đọc kế hoạch thực thi (`explain(optimized=True)`) để thấy Predicate & Projection Pushdown; dùng đúng API Polars hiện đại (`1.x/2.x`: `pl.len()`, `str.len_chars()`, `group_by()`).
 - **Code:** `src/course_pipeline/transform.py`.
 - **Thực hành bắt buộc:** Xây `LazyFrame` chuẩn hóa khoảng trắng, ước lượng token và phân loại sơ bộ `vi` vs `en`.
 - **Thử thách mở rộng:** Đọc bảng ma trận quyết định chọn công cụ (**Pandas vs Polars vs DuckDB vs Ray Data vs PySpark**) và thử `sink_parquet` streaming.
@@ -65,7 +65,7 @@ subtitle: "Lộ trình 8 Module, bài tập phân tầng và bảng tự kiểm 
 
 Bạn có thể tự đánh giá đã hoàn thành vững chắc khóa học khi làm được tất cả các mục sau:
 
-- [ ] Giải thích được vì sao Parquet nén tốt hơn JSONL gấp 3–6 lần và khi nào nên dùng Arrow IPC thay vì Parquet.
+- [ ] Giải thích được vì sao Parquet + Zstd nén dữ liệu mẫu `raw_corpus.jsonl` nhỏ hơn JSONL khoảng **6.6×** (`111.38 KB → 16.94 KB`) và khi nào nên dùng Arrow IPC thay vì Parquet.
 - [ ] Tự viết được câu SQL DuckDB có CTE + Window Function (`LAG`, `SUM() OVER`) để phân tích log chat theo phiên và xuất Hive-partitioned Parquet.
 - [ ] Đọc hiểu `LazyFrame.explain(optimized=True)` của Polars và tránh được lỗi gọi `.collect()` sớm.
 - [ ] Giải thích được thứ tự phễu curation LLM và chứng minh được vì sao MinHash LSH tránh được phép so sánh $O(n^2)$.

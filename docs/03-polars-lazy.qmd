@@ -54,7 +54,7 @@ Ba tối ưu hóa quan trọng mà optimizer của Polars áp dụng tự độn
 
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [transform.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/transform.py), toàn bộ logic làm sạch được gói gọn thành một `pl.LazyFrame` thuần túy, chưa đụng tới đĩa cho tới khi caller gọi `.collect()`:
+Trong [`src/course_pipeline/transform.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/transform.py), toàn bộ logic làm sạch (bao gồm chuẩn hóa Unicode NFC cho tiếng Việt) được gói gọn thành một `pl.LazyFrame` thuần túy, chưa đụng tới đĩa cho tới khi caller gọi `.collect()`:
 
 ```python
 # Trích từ src/course_pipeline/transform.py
@@ -63,7 +63,12 @@ def build_text_cleaning_plan(jsonl_path: Path) -> pl.LazyFrame:
     return (
         pl.scan_ndjson(jsonl_path)
         .with_columns(
-            pl.col("text").fill_null("").str.replace_all(r"\s+", " ").str.strip_chars().alias("text")
+            pl.col("text")
+            .fill_null("")
+            .str.normalize("NFC")
+            .str.replace_all(r"\s+", " ")
+            .str.strip_chars()
+            .alias("text")
         )
         .filter(pl.col("text").str.len_chars() > 0)
         .with_columns(
@@ -143,12 +148,20 @@ summary_by_lang = (
 print("\nBảng tổng hợp theo ngôn ngữ:")
 print(summary_by_lang)
 
+import numpy as np
+
 vi_tokens = df.filter(pl.col("language_hint") == "vi")["token_estimate"].to_list()
 en_tokens = df.filter(pl.col("language_hint") == "en")["token_estimate"].to_list()
+all_tokens = vi_tokens + en_tokens
+shared_bins = np.linspace(min(all_tokens), max(all_tokens), 16)
 
 fig, ax = plt.subplots(figsize=(8.5, 3.8))
-ax.hist(vi_tokens, bins=15, alpha=0.65, label=f"Tiếng Việt (n={len(vi_tokens)})", color="#0d6efd")
-ax.hist(en_tokens, bins=15, alpha=0.65, label=f"Tiếng Anh (n={len(en_tokens)})", color="#fd7e14")
+ax.hist(
+    vi_tokens, bins=shared_bins, alpha=0.65, label=f"Tiếng Việt (n={len(vi_tokens)})", color="#0d6efd"
+)
+ax.hist(
+    en_tokens, bins=shared_bins, alpha=0.65, label=f"Tiếng Anh (n={len(en_tokens)})", color="#fd7e14"
+)
 ax.set_title("Phân phối ước lượng token (heuristic 1.35 * word_count) theo ngôn ngữ")
 ax.set_xlabel("token_estimate")
 ax.set_ylabel("Số lượng bản ghi")
@@ -199,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print(f"Số dòng ghi thành công qua streaming sink_parquet: {streamed_rows}")
 ```
 
-**Điều cần quan sát:** `109 / 120` bản ghi vượt ngưỡng `token_estimate >= 20` (11 bản ghi rất ngắn bị loại ngay từ biểu thức `.filter()`). Trong production với đầu vào Parquet lớn hơn RAM, `sink_parquet()` cho phép xử lý streaming mà không cần gom toàn bộ kết quả vào RAM cùng lúc.
+**Điều cần quan sát:** `109 / 120` bản ghi vượt ngưỡng `token_estimate >= 20` (11 bản ghi rất ngắn bị loại ngay từ biểu thức `.filter()`). Trong production với đầu vào Parquet lớn hơn RAM, `sink_parquet()` kích hoạt *streaming engine* cho các phép toán hỗ trợ xử lý theo lô (`filter`, `select`, `with_columns` theo dòng, streaming `group_by`); ngược lại các phép toán đòi hỏi toàn bộ dữ liệu (như sắp xếp toàn cục trên bảng rất lớn hay một số join/window phức tạp) sẽ materialize hoặc spill ra đĩa. Ở bài học này, `run_polars_pipeline()` gọi `.collect()` để trả đồng thời thống kê tổng hợp Python (`avg_tokens`, `language_counts`) ngay sau khi ghi Parquet. Bạn có thể tự kiểm tra bằng `lazy_plan.explain(engine="streaming")` trên Polars 2.x.
 
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện

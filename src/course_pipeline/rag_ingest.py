@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 import duckdb
 
-_HEADING_RE = re.compile(r"^(#{1,3})\s+(.*)$")
+_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*)$")
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 
 
@@ -60,8 +61,14 @@ def chunk_markdown(
     current_heading = doc_id
     current_lines: list[str] = []
 
+    in_fence = False
     for line in text.splitlines():
-        match = _HEADING_RE.match(line.strip())
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            current_lines.append(line)
+            continue
+        match = None if in_fence else _HEADING_RE.match(stripped)
         if match:
             if current_lines and "".join(current_lines).strip():
                 sections.append((current_heading, current_lines))
@@ -115,7 +122,7 @@ class HashingEmbedder:
     def embed(self, text: str) -> list[float]:
         """Convert text into an L2-normalized dense float vector."""
         vec = [0.0] * self.dim
-        lowered = text.lower()
+        lowered = unicodedata.normalize("NFC", text).lower()
         tokens = _TOKEN_RE.findall(lowered)
         features = list(tokens)
         for token in tokens:
@@ -272,6 +279,8 @@ class DuckDBVectorStore:
     ) -> list[dict[str, Any]]:
         """Retrieve top-k chunks ranked by DuckDB ``list_cosine_similarity``."""
         query_vec = embedder.embed(query)
+        if all(v == 0.0 for v in query_vec):
+            return []
         with duckdb.connect(str(self.db_path), read_only=True) as conn:
             rows = conn.execute(
                 """
@@ -294,7 +303,7 @@ class DuckDBVectorStore:
                 "doc_id": row[1],
                 "heading": row[2],
                 "text": row[3],
-                "score": float(row[4]) if row[4] is not None else 0.0,
+                "score": 0.0 if (row[4] is None or math.isnan(float(row[4]))) else float(row[4]),
             }
             for row in rows
         ]

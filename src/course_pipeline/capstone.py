@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import re
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,12 +29,14 @@ from course_pipeline.schemas import (
     validate_sft_records,
     write_manifest,
 )
+from course_pipeline.transform import _VI_DIACRITICS_REGEX
 
-_VI_CHAR_RE = re.compile(
-    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡ"
-    r"ùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨ"
-    r"ÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
-)
+_VI_CHAR_RE = re.compile(_VI_DIACRITICS_REGEX)
+
+
+def _detect_language(text: str) -> str:
+    nfc = unicodedata.normalize("NFC", text)
+    return "vi" if _VI_CHAR_RE.search(nfc) else "en"
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -175,16 +178,19 @@ def run_capstone_pipeline(
         raw_path = resolved_data / "raw_corpus.jsonl"
         eval_path = resolved_data / "eval_benchmark.jsonl"
         logs_path = resolved_data / "llm_logs.jsonl"
+        rag_docs_dir = resolved_data / "rag_docs"
         raw_records = _read_jsonl(raw_path)
         eval_records = _read_jsonl(eval_path)
         eval_texts = [f"{r['question']} {r['answer']}" for r in eval_records]
         ctx["raw_records"] = raw_records
         ctx["eval_texts"] = eval_texts
         ctx["logs_path"] = logs_path
+        ctx["rag_docs_dir"] = rag_docs_dir
         return {
             "raw_count": len(raw_records),
             "eval_count": len(eval_records),
             "logs_file": str(logs_path),
+            "rag_docs_dir": str(rag_docs_dir),
         }
 
     def task_curate(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -227,7 +233,7 @@ def run_capstone_pipeline(
             prompt = str(rec.get("prompt", "")).strip()
             response = str(rec.get("response", "")).strip()
             full_text = f"{prompt}\n{response}".strip()
-            lang = "vi" if _VI_CHAR_RE.search(full_text) else "en"
+            lang = _detect_language(full_text)
             token_est = max(1, math.ceil(len(full_text.split()) * 1.35))
             candidates.append(
                 {
@@ -255,7 +261,16 @@ def run_capstone_pipeline(
             }
             for ex in valid_examples
         ]
-        df = pl.DataFrame(rows)
+        df = pl.DataFrame(
+            rows,
+            schema={
+                "id": pl.String,
+                "source": pl.String,
+                "language": pl.String,
+                "messages_json": pl.String,
+                "token_estimate": pl.Int64,
+            },
+        )
         atomic_write_parquet(df, sft_parquet)
         sha256 = compute_file_sha256(sft_parquet)
         manifest = DatasetManifest(
@@ -296,7 +311,8 @@ def run_capstone_pipeline(
     def task_sync_rag(ctx: dict[str, Any]) -> dict[str, Any]:
         store = DuckDBVectorStore(rag_db_path)
         embedder = HashingEmbedder(dim=64)
-        rag_stats_obj = store.sync_directory(resolved_data / "rag_docs", embedder)
+        rag_docs_dir = ctx.get("rag_docs_dir", resolved_data / "rag_docs")
+        rag_stats_obj = store.sync_directory(rag_docs_dir, embedder)
         rag_stats = {
             "added_docs": rag_stats_obj.added_docs,
             "modified_docs": rag_stats_obj.modified_docs,

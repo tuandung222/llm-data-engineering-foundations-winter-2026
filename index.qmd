@@ -36,8 +36,9 @@ Khóa học này giải quyết trọn vẹn 4 bài toán đó bằng **kiến t
 flowchart LR
     Raw["Raw Corpus & Logs<br/>(JSONL / Markdown)"] --> Fmt["Module 01: PyArrow<br/>Parquet Zstd & Arrow IPC"]
     Raw --> Duck["Module 02: DuckDB<br/>SQL, Window & Partitioning"]
-    Raw --> Polars["Module 03: Polars Lazy<br/>Clean & Token Estimate"]
-    Polars --> Curate["Module 04: Curation Funnel<br/>Filter, MinHash LSH, PII, Eval Check"]
+    Raw --> Polars["Module 03: Polars Lazy<br/>Clean, NFC & Lang Regex"]
+    Polars -.->|"chia sẻ regex ngôn ngữ"| Schema
+    Raw --> Curate["Module 04: Curation Funnel<br/>Filter, MinHash LSH, PII, Eval Check"]
     Curate --> Schema["Module 05: Pydantic v2<br/>Schema Contract & SHA-256 Manifest"]
     Schema --> SFT["SFT Dataset<br/>(sft_dataset.parquet)"]
     Raw --> RAG["Module 07: RAG Sync<br/>Chunking & DuckDB FLOAT[]"]
@@ -61,7 +62,7 @@ flowchart LR
 | Tuần / Chặng | Module | Nội dung trọng tâm | Thời lượng dự kiến |
 | --- | --- | --- | --- |
 | **Chặng 1: Nền tảng** | [01 — Storage & Formats](docs/01-formats-storage.qmd) | Cấu trúc vật lý Parquet (Row Group, Column Chunk), Arrow zero-copy, streaming batch | ~2.0 giờ |
-| | [02 — SQL thực chiến với DuckDB](docs/02-sql-duckdb.qmd) | OLAP tại chỗ, P50/P95/P99, Window Functions theo phiên chat, Hive partitioning | ~2.5 giờ |
+| | [02 — SQL thực chiến với DuckDB](docs/02-sql-duckdb.qmd) | OLAP tại chỗ, P50/P95, Window Functions theo phiên chat, Hive partitioning | ~2.5 giờ |
 | | [03 — Polars Lazy API](docs/03-polars-lazy.qmd) | Lazy vs Eager, Predicate/Projection Pushdown, ước lượng token, ma trận chọn engine | ~2.0 giờ |
 | **Chặng 2: Chất lượng LLM** | [04 — Data Curation cho LLM](docs/04-llm-curation.qmd) | Phễu chi phí tăng dần, toán học MinHash LSH (S-curve), contamination n-gram, PII | ~3.0 giờ |
 | | [05 — Schema & Versioning](docs/05-schemas-versioning.qmd) | Pydantic v2 validator, mẫu DLQ, content SHA-256 & DatasetManifest | ~2.0 giờ |
@@ -76,7 +77,7 @@ Tra cứu nhanh toàn bộ khái niệm kỹ thuật tại **[Từ điển thu�
 ::: {.callout-tip}
 ## Chạy trên máy cá nhân hoặc GitHub Codespaces
 
-1. **Khởi tạo môi trường Python 3.12 với `uv`:**
+1. **Khởi tạo môi trường Python 3.11–3.13 (CI chạy 3.12) với `uv`:**
    ```bash
    uv sync
    ```

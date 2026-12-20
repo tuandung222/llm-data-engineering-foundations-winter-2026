@@ -47,8 +47,9 @@ Nhấn mạnh mục tiêu không phải biến Data Scientist thành Platform En
 flowchart LR
     Raw["Raw JSONL & Markdown"] --> PyArrow["PyArrow & Parquet (Zstd)"]
     Raw --> DuckDB["DuckDB SQL + Vector FLOAT[]"]
-    Raw --> Polars["Polars Lazy API"]
-    Polars --> Curate["Curation & Pydantic v2"]
+    Raw --> Polars["Polars Lazy (NFC & Lang Regex)"]
+    Polars -.->|"chia sẻ regex"| Curate["Curation & Pydantic v2"]
+    Raw --> Curate
     Curate --> CI["GitHub Actions + Pages"]
     DuckDB --> CI
 ```
@@ -58,7 +59,7 @@ flowchart LR
 
 ## 5. Tại sao chọn đúng định dạng lưu trữ lại quan trọng?
 
-- **CSV:** Vỡ cấu trúc khi text có dấu phẩy, ngoặc kép, xuống dòng `\n`.
+- **CSV:** Thiếu schema, không hỗ trợ kiểu lồng nhau gốc; công cụ UNIX hướng dòng (`wc -l`, `split`) đếm sai khi text chứa `\n`.
 - **JSONL:** Hỗ trợ JSON lồng nhau, append/stream rất tốt, nhưng tốn đĩa và chậm khi đọc chọn cột.
 - **Parquet (Zstd):** Lưu theo cột -> nén mạnh văn bản (`16.94 KB` so với `111.38 KB` JSONL trên sample 120 dòng) -> **Projection Pushdown**.
 - **Arrow IPC:** Bố cục cột trong RAM -> **zero-copy** trao đổi siêu nhanh giữa Python, Polars, DuckDB.

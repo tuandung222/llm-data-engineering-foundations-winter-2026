@@ -75,3 +75,20 @@ def test_incremental_sync_lifecycle_and_search(tmp_path: Path) -> None:
     assert len(hits) == 3
     assert hits[0]["doc_id"] == "03_dedup_minhash.md"
     assert hits[0]["score"] >= hits[1]["score"] >= hits[2]["score"]
+
+    # 5. Punctuation-only query returns [] (never NaN)
+    assert store.search("!!! ??? ...", embedder, top_k=2) == []
+
+    # 6. NFD Vietnamese query produces identical embedding to NFC
+    import unicodedata
+
+    q_nfc = "Khử trùng lặp dữ liệu tiếng Việt"
+    q_nfd = unicodedata.normalize("NFD", q_nfc)
+    assert embedder.embed(q_nfc) == embedder.embed(q_nfd)
+
+
+def test_chunk_markdown_ignores_headings_inside_fences() -> None:
+    doc = "## Real Heading\n```python\n# This is a comment, not a heading\nx = 1\n```\n"
+    chunks = chunk_markdown("code.md", doc, max_chars=400, overlap=0)
+    assert len(chunks) == 1
+    assert chunks[0].heading == "Real Heading"

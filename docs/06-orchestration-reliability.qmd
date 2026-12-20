@@ -92,7 +92,7 @@ def atomic_write_text(content: str, dest: Path) -> None:
 Các chi tiết bảo vệ quan trọng:
 - `handle.flush()` đẩy bộ đệm Python xuống kernel buffer; `os.fsync(handle.fileno())` yêu cầu kernel đẩy dữ liệu xuống thiết bị lưu trữ trước khi đổi tên.
 - Nếu bất kỳ ngoại lệ nào xảy ra trước `os.replace`, khối `except` xóa ngay `tmp_path` (`missing_ok=True`) để không xả rác `.tmp`.
-- `os.replace` ghi đè nguyên tử tệp đích trên cả POSIX lẫn Python trên Windows.
+- `os.replace` ghi đè nguyên tử trên hệ thống tệp **POSIX** (`rename(2)` cùng mount point). Lưu ý trên **Windows**, `MoveFileExW` không đảm bảo tính nguyên tử tuyệt đối và có thể ném `PermissionError` nếu một tiến trình khác đang mở đọc tệp đích.
 
 ```python
 # Trích từ src/course_pipeline/orchestrator.py
@@ -204,6 +204,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện
+- **Stale checkpoint khi upstream đổi logic/dữ liệu nhưng giữ nguyên `run_id`.** *Hậu quả:* task downstream thấy `status == "completed"` và skip với dữ liệu cũ! *Khắc phục:* gắn hash mã nguồn/đầu vào vào `run_id`, vô hiệu hóa các checkpoint downstream khi chạy lại upstream, hoặc dùng `--force`.
+- **Retry bừa bãi mọi loại Exception.** *Hậu quả:* lãng phí thời gian chạy lại lỗi logic (`ValueError`, `KeyError`, schema sai). *Khắc phục:* phân tách **retryable** (`TimeoutError`, HTTP `429`/`503`) với **non-retryable** (lỗi dữ liệu/code).
 - **Quên truyền `dir=dest.parent` cho `mkstemp`.** *Triệu chứng:* chạy tốt trên laptop (cùng phân vùng) nhưng nổ `EXDEV` trên container/CI có `/tmp` tách riêng mount.
 - **Quên `os.chmod(tmp_path, 0o644)`.** *Triệu chứng:* tệp sinh ra mang quyền `0o600` (`-rw-------`), gây lỗi `Permission denied` khi tiến trình khác/web server đọc. *Cách phát hiện:* kiểm tra `ls -l` trên artifact đầu ra.
 - **Retry mọi loại ngoại lệ.** *Hậu quả:* `ValueError` hoặc `401 Unauthorized` bị retry vô ích làm kéo dài thời gian fail. *Khắc phục:* chỉ retry lỗi tạm thời (429, 503, timeout mạng).

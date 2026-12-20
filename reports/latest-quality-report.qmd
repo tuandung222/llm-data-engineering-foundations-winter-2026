@@ -4,7 +4,7 @@ subtitle: "Báo cáo tự động sinh cho lần chạy 2026-12-19"
 ---
 
 ::: {.callout-note}
-**Run ID:** `capstone-2026-12-19` · **Ngày dữ liệu:** `2026-12-19` · **Thời điểm sinh:** `2026-12-20 13:52:03 UTC`
+**Run ID:** `capstone-2026-12-19` · **Ngày dữ liệu:** `2026-12-19` · **Thời điểm sinh:** `2026-12-20 14:27:26 UTC`
 
 Báo cáo này được sinh tự động bởi `python -m course_pipeline.capstone`
 và xuất bản lên GitHub Pages qua GitHub Actions.

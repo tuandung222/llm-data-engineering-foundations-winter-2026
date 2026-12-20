@@ -30,7 +30,7 @@ Các nghiên cứu về dữ liệu huấn luyện quy mô lớn như Lee et al.
 flowchart TD
     In["Raw Corpus (N bản ghi)"] -->|"O(n), duyệt ký tự"| Q["1. Heuristic Quality Filter<br/>min_chars, min_words, symbol_ratio, dup_lines"]
     Q -->|"O(n), SHA-256"| Ex["2. Exact Deduplication<br/>Loại bản sao khớp 100% sau normalize"]
-    Ex -->|"O(n * m), LSH buckets"| Near["3. Near-Deduplication (MinHash LSH)<br/>3-word shingles, num_perm=64"]
+    Ex -->|"O(n * L * m), LSH buckets"| Near["3. Near-Deduplication (MinHash LSH)<br/>3-word shingles, num_perm=64"]
     Near -->|"Giao tập 5-gram"| Contam["4. Decontamination Check<br/>Đối chiếu với eval_benchmark.jsonl"]
     Contam -->|"Regex có biên"| PII["5. PII Redaction<br/>Email, API Key, 12-digit ID, SĐT VN"]
     PII --> Out["Clean SFT Corpus"]
@@ -105,7 +105,8 @@ def near_deduplicate_minhash(
     for idx, record in enumerate(records):
         shingles = _text_shingles(str(record.get(text_key, "")))
         mh = MinHash(num_perm=num_perm)
-        for shingle in sorted(shingles):
+        # Determinism comes from MinHash's default seed=1 and sha1 hash (min is commutative).
+        for shingle in shingles:
             mh.update(shingle.encode("utf-8"))
 
         if lsh.query(mh):
@@ -118,9 +119,9 @@ def near_deduplicate_minhash(
 ```
 
 Chi tiết đáng chú ý:
-- `sorted(shingles)` giữ thứ tự băm deterministic qua mọi lần chạy.
-- `datasketch.MinHashLSH(threshold=0.7, num_perm=64)` tự giải bài toán chọn `(b, r)` tối ưu theo sai số false-positive/false-negative cân bằng (khác với ví dụ minh họa lý thuyết `b * r = 64` ở đồ thị dưới đây, thư viện có thể dùng ít hơn `num_perm` hàng để khớp sát `threshold=0.7`).
-- Mỗi bản ghi đầu tiên được giữ lại (`lsh.insert`), các bản ghi tương tự đến sau bị loại bỏ — vì vậy thứ tự đầu vào ảnh hưởng đến bản ghi nào sống sót trong cụm trùng.
+- Tính **deterministic** của MinHash đến từ `seed=1` mặc định và hàm băm `sha1` trong `datasketch` (phép $\min$ mang tính giao hoán nên thứ tự đưa shingle vào không đổi chữ ký), cộng với thứ tự duyệt `records` cố định khi gọi `lsh.insert`.
+- Với `(threshold=0.7, num_perm=64)`, `datasketch.MinHashLSH` chọn cặp **`b=8, r=8`** (`b * r = 64`), trùng khớp với đường cong giữa trong đồ thị mục 4.1.
+- Trong production (Dolma, FineWeb, NeMo Curator), khử trùng lặp gần đúng thường tách thành **2 giai đoạn**: (1) LSH sinh *cặp ứng viên* → (2) kiểm chứng **Jaccard chính xác** rồi gom cụm bằng **Union-Find (Connected Components)** để kết quả không bị lệ thuộc thứ tự dòng. Các hệ thống lớn cũng bổ sung **model-based quality filtering** (KenLM perplexity, fastText hoặc FineWeb-Edu classifier) và **dataset mixing weights** khi phối trộn nhiều nguồn.
 
 ## 4. Thực nghiệm chạy thật
 
@@ -286,4 +287,6 @@ for ex in pii_examples:
 
 ## 8. Góc tiếng Việt
 
-Khi tạo shingle cho tiếng Việt, `split()` tách theo âm tiết thay vì từ ghép đa âm tiết. Điều này có lợi cho tốc độ và không phụ thuộc bộ tách từ (word segmenter), nhưng có nghĩa **3-word shingles tiếng Việt** ngắn về mặt ngữ nghĩa hơn 3-word shingles tiếng Anh. Trong thực nghiệm tiếng Việt thực tế, bạn có thể thử so sánh 3-syllable vs 5-syllable shingles để cân bằng false positives.
+Khi tạo shingle hoặc chạy decontamination cho tiếng Việt, có hai cái bẫy đặc thù cần lưu ý:
+1. **Unicode NFD vs NFC:** Ở dạng NFD (thường đến từ macOS/PDF), Python `re.findall(r"\w+", ...)` cắt vụn chữ ngay tại dấu thanh kết hợp (`Mn`), làm bộ lọc `high_symbol_ratio` loại nhầm văn bản sạch và làm `filter_contaminated` bỏ lọt 100% câu lộ đề! Do đó `curation.py` luôn gọi `unicodedata.normalize("NFC", ...)` trước khi kiểm tra chất lượng, băm exact dedup và tách n-gram.
+2. **Độ dài ngữ nghĩa ngắn theo âm tiết:** `split()` tách theo âm tiết nên **5-gram tiếng Việt** ngắn hơn nhiều so với 5-word tiếng Anh (trên tập mẫu, cụm `'khi lưu trữ dữ liệu'` trong `eval_006` đã vô tình khớp và loại 3 tài liệu sạch!). Trong thực nghiệm tiếng Việt thực tế, bạn nên thử nghiệm so sánh `n=5`, `n=8` và `n=13` hoặc lọc cụm chức năng phổ biến.

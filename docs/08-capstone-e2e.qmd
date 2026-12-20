@@ -58,19 +58,21 @@ flowchart LR
 
 ```python
 # Trích từ src/course_pipeline/capstone.py
-tasks = [
-    TaskSpec(name="ingest", fn=task_ingest, retries=1),
-    TaskSpec(name="curate", fn=task_curate, deps=("ingest",), retries=1),
-    TaskSpec(name="validate_and_export_sft", fn=task_validate_export, deps=("curate",), retries=1),
-    TaskSpec(name="analyze_logs", fn=task_analyze_logs, deps=("ingest",), retries=1),
-    TaskSpec(name="sync_rag", fn=task_sync_rag, deps=("ingest",), retries=1),
-    TaskSpec(
-        name="generate_report",
-        fn=task_generate_report,
-        deps=("validate_and_export_sft", "analyze_logs", "sync_rag"),
-        retries=1,
-    ),
-]
+    tasks = [
+        TaskSpec(name="ingest", fn=task_ingest, retries=1),
+        TaskSpec(name="curate", fn=task_curate, deps=("ingest",), retries=1),
+        TaskSpec(
+            name="validate_and_export_sft", fn=task_validate_export, deps=("curate",), retries=1
+        ),
+        TaskSpec(name="analyze_logs", fn=task_analyze_logs, deps=("ingest",), retries=1),
+        TaskSpec(name="sync_rag", fn=task_sync_rag, deps=("ingest",), retries=1),
+        TaskSpec(
+            name="generate_report",
+            fn=task_generate_report,
+            deps=("validate_and_export_sft", "analyze_logs", "sync_rag"),
+            retries=1,
+        ),
+    ]
 
 runner = PipelineRunner(state_dir=state_dir)
 task_results = runner.run(tasks, run_id=run_id, force=force)
@@ -131,8 +133,10 @@ for task_name, info in result["tasks"].items():
 gates = [
     ("Tỷ lệ giữ lại >= 40%", curation_stats["retention_rate_pct"] >= 40.0),
     ("Tối thiểu 50 bản ghi SFT hợp lệ", manifest["row_count"] >= 50),
-    ("Đã kiểm tra & loại contamination > 0", curation_stats["contamination_removed"] > 0),
-    ("Đã che giấu PII trong log/support", curation_stats["records_with_pii_redacted"] > 0),
+    # Hai gate dưới đây kiểm chứng bộ dữ liệu mẫu có chèn sẵn lỗi contamination/PII;
+    # trên production thực tế nên kiểm tra ngưỡng TRÊN (upper bound) sau khi lọc!
+    ("Đã kiểm tra & loại contamination > 0 (sample fixture)", curation_stats["contamination_removed"] > 0),
+    ("Đã che giấu PII trong log/support (sample fixture)", curation_stats["records_with_pii_redacted"] > 0),
     ("SHA-256 Manifest khớp tuyệt đối", sha_ok),
     ("RAG index có tối thiểu 5 chunks", rag_stats["total_chunks"] >= 5),
 ]

@@ -34,8 +34,12 @@ fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix
 # write -> flush -> os.fsync -> os.chmod(0o644) -> os.replace(tmp_path, dest)
 ```
 
-- **Bắt buộc đặt file tạm ở `dir=dest.parent`** (cùng filesystem) để `os.replace` là nguyên tử và không gặp lỗi `EXDEV`.
-- Người đọc ở downstream chỉ thấy **bản cũ nguyên vẹn** hoặc **bản mới nguyên vẹn**, không bao giờ thấy nửa file.
+- **Bắt buộc đặt file tạm ở `dir=dest.parent`** (cùng filesystem) để `os.replace` là nguyên tử trên POSIX và không gặp lỗi `EXDEV`.
+- Trên POSIX, người đọc ở downstream chỉ thấy **bản cũ nguyên vẹn** hoặc **bản mới nguyên vẹn**, không bao giờ thấy nửa file.
+
+::: {.notes}
+Nhấn mạnh sự khác biệt với Windows: `MoveFileExW` có thể báo `PermissionError` nếu tiến trình khác đang mở đọc tệp đích.
+:::
 
 ## 4. Máy trạng thái RAG Incremental Sync
 
@@ -49,6 +53,10 @@ flowchart LR
 ```
 
 - Toàn bộ chạy trong **ACID Transaction** của DuckDB (`BEGIN TRANSACTION ... COMMIT / ROLLBACK`).
+
+::: {.notes}
+Nhấn mạnh vì sao không dùng `mtime`: trên CI runner sau `git checkout`, `mtime` luôn đổi dù nội dung tệp không hề thay đổi.
+:::
 
 ## 5. Chiến lược Chunking & Embedding Adapter
 

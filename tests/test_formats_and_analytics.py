@@ -84,3 +84,51 @@ def test_polars_lazy_pipeline(tmp_path: Path) -> None:
     assert stats["rows"] >= 100
     assert set(stats["language_counts"].keys()) == {"vi", "en"}
     assert stats["total_tokens"] > 0
+
+
+def test_session_avg_gap_preserves_same_second_turns(tmp_path: Path) -> None:
+    import json
+
+    logs_path = tmp_path / "same_sec.jsonl"
+    rows = [
+        {
+            "event_id": "e1",
+            "session_id": "s1",
+            "user_id": "u1",
+            "timestamp": "2026-12-19T10:00:00Z",
+            "model": "gpt-4o-mini",
+            "status": "ok",
+            "latency_ms": 100.0,
+            "prompt_tokens": 10,
+            "completion_tokens": 10,
+            "cost_usd": 0.001,
+        },
+        {
+            "event_id": "e2",
+            "session_id": "s1",
+            "user_id": "u1",
+            "timestamp": "2026-12-19T10:00:00Z",
+            "model": "gpt-4o-mini",
+            "status": "ok",
+            "latency_ms": 100.0,
+            "prompt_tokens": 10,
+            "completion_tokens": 10,
+            "cost_usd": 0.001,
+        },
+        {
+            "event_id": "e3",
+            "session_id": "s1",
+            "user_id": "u1",
+            "timestamp": "2026-12-19T10:00:10Z",
+            "model": "gpt-4o-mini",
+            "status": "ok",
+            "latency_ms": 100.0,
+            "prompt_tokens": 10,
+            "completion_tokens": 10,
+            "cost_usd": 0.001,
+        },
+    ]
+    logs_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    sessions = compute_session_metrics(logs_path, top_n=1)
+    # Turn 1 NULL (ignored), Turn 2 gap=0.0s, Turn 3 gap=10.0s => AVG = 5.0s
+    assert sessions[0]["avg_gap_seconds"] == 5.0

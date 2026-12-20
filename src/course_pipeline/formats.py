@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -47,7 +48,8 @@ def benchmark_formats(jsonl_path: Path, out_dir: Path) -> list[dict[str, Any]]:
     table = pa_json.read_json(jsonl_path)
 
     def _write_jsonl(path: Path) -> None:
-        path.write_bytes(jsonl_path.read_bytes())
+        lines = [json.dumps(row, ensure_ascii=False) for row in table.to_pylist()]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _read_jsonl(path: Path) -> pa.Table:
         return pa_json.read_json(path)
@@ -69,7 +71,7 @@ def benchmark_formats(jsonl_path: Path, out_dir: Path) -> list[dict[str, Any]]:
             writer.write_table(table)
 
     def _read_arrow(path: Path) -> pa.Table:
-        with pa_ipc.open_file(path) as reader:
+        with pa.memory_map(str(path), "r") as source, pa_ipc.open_file(source) as reader:
             return reader.read_all()
 
     specs = [
@@ -81,15 +83,24 @@ def benchmark_formats(jsonl_path: Path, out_dir: Path) -> list[dict[str, Any]]:
 
     results: list[dict[str, Any]] = []
     jsonl_size_bytes = 0
+    repeats = 5
 
     for fmt_name, path, write_fn, read_fn in specs:
-        t0 = time.perf_counter()
+        # Warmup iteration before measuring median latency across repeats
         write_fn(path)
-        write_ms = (time.perf_counter() - t0) * 1000.0
+        _ = read_fn(path)
 
-        t1 = time.perf_counter()
-        loaded = read_fn(path)
-        read_ms = (time.perf_counter() - t1) * 1000.0
+        write_samples: list[float] = []
+        read_samples: list[float] = []
+        loaded: pa.Table | None = None
+        for _ in range(repeats):
+            t0 = time.perf_counter()
+            write_fn(path)
+            write_samples.append((time.perf_counter() - t0) * 1000.0)
+
+            t1 = time.perf_counter()
+            loaded = read_fn(path)
+            read_samples.append((time.perf_counter() - t1) * 1000.0)
 
         size_bytes = path.stat().st_size
         if fmt_name == "jsonl":
@@ -99,11 +110,11 @@ def benchmark_formats(jsonl_path: Path, out_dir: Path) -> list[dict[str, Any]]:
         results.append(
             {
                 "format": fmt_name,
-                "rows": loaded.num_rows,
+                "rows": loaded.num_rows if loaded is not None else 0,
                 "size_kb": round(size_bytes / 1024.0, 2),
                 "ratio_vs_jsonl": ratio,
-                "write_ms": round(write_ms, 2),
-                "read_ms": round(read_ms, 2),
+                "write_ms": round(statistics.median(write_samples), 2),
+                "read_ms": round(statistics.median(read_samples), 2),
             }
         )
 

@@ -32,13 +32,14 @@ llm-data-engineering-foundations/
 ├── tests/                      # Bộ pytest kiểm tra pipeline, workflows và code trong .qmd
 ├── data/sample/                # Dữ liệu mẫu nhỏ (< 5MB) để CI chạy nhanh
 ├── _quarto.yml                 # Cấu hình website & sidebar Quarto
+├── glossary.qmd                # Từ điển thuật ngữ song ngữ Anh–Việt
 ├── Makefile                    # Các lệnh tắt thường dùng
 └── pyproject.toml              # Dependency quản lý bằng uv
 ```
 
 ## Chạy nhanh trên máy local
 
-Yêu cầu: Python 3.12+, [`uv`](https://docs.astral.sh/uv/), và tùy chọn [Quarto CLI](https://quarto.org/) nếu muốn render HTML cục bộ.
+Yêu cầu: Python 3.11–3.13 (CI chạy Python 3.12), [`uv`](https://docs.astral.sh/uv/), và tùy chọn [Quarto CLI](https://quarto.org/) nếu muốn render HTML cục bộ.
 
 ```bash
 # 1. Cài đặt môi trường

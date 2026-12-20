@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -29,13 +30,14 @@ class QualityConfig:
 
 
 def _normalize_text(text: str) -> str:
-    return _WHITESPACE_RE.sub(" ", text.strip().lower())
+    nfc = unicodedata.normalize("NFC", text)
+    return _WHITESPACE_RE.sub(" ", nfc.strip().lower())
 
 
 def check_quality(text: str, config: QualityConfig | None = None) -> tuple[bool, str]:
     """Apply heuristic quality rules and return ``(passed, reason)``."""
     cfg = config if config is not None else QualityConfig()
-    stripped = text.strip()
+    stripped = unicodedata.normalize("NFC", text).strip()
     if len(stripped) < cfg.min_chars:
         return False, "too_short"
     if len(stripped) > cfg.max_chars:
@@ -124,7 +126,8 @@ def near_deduplicate_minhash(
     for idx, record in enumerate(records):
         shingles = _text_shingles(str(record.get(text_key, "")))
         mh = MinHash(num_perm=num_perm)
-        for shingle in sorted(shingles):
+        # Determinism comes from MinHash's default seed=1 and sha1 hash (min is commutative).
+        for shingle in shingles:
             mh.update(shingle.encode("utf-8"))
 
         if lsh.query(mh):
@@ -182,7 +185,12 @@ def curate_corpus(
     eval_texts: list[str],
     config: QualityConfig | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run the ordered LLM curation funnel and return cleaned rows plus funnel metrics."""
+    """Run the ordered LLM curation funnel and return cleaned rows plus funnel metrics.
+
+    Note: ``pii_replacements_by_type`` and ``records_with_pii_redacted`` count matches in
+    ``record["text"]`` (avoiding double-counting mirrored content), while ``prompt`` and
+    ``response`` fields are also redacted in place.
+    """
     cfg = config if config is not None else QualityConfig()
     quality_passed: list[dict[str, Any]] = []
     quality_reject_reasons: Counter[str] = Counter()

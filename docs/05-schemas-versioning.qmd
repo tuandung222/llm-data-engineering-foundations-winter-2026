@@ -49,9 +49,14 @@ flowchart LR
 | **Hugging Face Datasets Hub** | Git LFS + commit SHA cho Parquet shards | Chia sẻ dataset cộng đồng, tích hợp tải streaming |
 | **Apache Iceberg / Delta Lake / LakeFS** | Snapshot bảng transaction ở tầng Data Lake | Nhiều pipeline đọc/ghi đồng thời quy mô lớn |
 
+### 2.3 Schema Evolution & `messages_json` vs Nested Parquet
+
+- **Schema Evolution an toàn:** Khi mở rộng dataset qua nhiều phiên bản (v1 → v2), luôn **thêm cột mới có giá trị mặc định / nullable** thay vì đổi tên hoặc xóa cột cũ. Trong Pydantic v2, dùng `model_config = ConfigDict(extra="forbid")` khi cần phát hiện sớm trường rác từ nguồn lạ, hoặc `extra="ignore"` khi chấp nhận nguồn có thể gửi thêm metadata mở rộng.
+- **`messages_json` (chuỗi JSON) vs kiểu lồng nhau gốc `list<struct<role, content>>`:** Trong Capstone này, `messages_json` đơn giản hóa việc xuất bảng phẳng cho mọi công cụ SQL/Polars, nhưng mất khả năng nén Dictionary riêng cho cột `role` và không đẩy được bộ lọc vào trường con. Ở dữ liệu quy mô lớn, **Parquet native nested type** (`list<struct<role: string, content: string>>`, dùng Dremel definition/repetition levels từ Module 01) giúp lọc và nén tối ưu hơn.
+
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [schemas.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/schemas.py), ràng buộc dữ liệu được tách rõ thành 3 mô hình Pydantic v2:
+Trong [`src/course_pipeline/schemas.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/schemas.py), ràng buộc dữ liệu được tách rõ thành 3 mô hình Pydantic v2 (và `write_manifest` ghi nguyên tử qua `atomic_write_text`):
 
 ```python
 # Trích từ src/course_pipeline/schemas.py

@@ -86,10 +86,11 @@ def compute_file_sha256(path: Path) -> str:
 
 
 def write_manifest(manifest: DatasetManifest, path: Path) -> Path:
-    """Serialize a ``DatasetManifest`` to JSON cleanly."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    """Serialize a ``DatasetManifest`` to JSON atomically."""
+    from course_pipeline.orchestrator import atomic_write_text
+
+    atomic_write_text(
         json.dumps(manifest.model_dump(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+        path,
     )
     return path

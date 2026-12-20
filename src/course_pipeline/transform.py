@@ -21,6 +21,7 @@ def build_text_cleaning_plan(jsonl_path: Path) -> pl.LazyFrame:
         .with_columns(
             pl.col("text")
             .fill_null("")
+            .str.normalize("NFC")
             .str.replace_all(r"\s+", " ")
             .str.strip_chars()
             .alias("text")

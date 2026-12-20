@@ -53,11 +53,11 @@ Khi dùng Window Function theo chuỗi thời gian, cần chú ý 3 thành phầ
 ### 2.3 Tính tay nhanh một cửa sổ 3 lượt
 
 Giả sử phiên `sess_X` có 3 lượt hỏi:
-- Lượt 1 (`08:00:00`, `400` tokens): `turn_number=1`, `cumulative_tokens=400`, `prev_ts=NULL`, `gap_seconds=0.0`.
+- Lượt 1 (`08:00:00`, `400` tokens): `turn_number=1`, `cumulative_tokens=400`, `prev_ts=NULL`, `gap_seconds=NULL`.
 - Lượt 2 (`08:04:00`, `650` tokens): `turn_number=2`, `cumulative_tokens=1050`, `gap_seconds=240.0`.
 - Lượt 3 (`08:10:00`, `500` tokens): `turn_number=3`, `cumulative_tokens=1550`, `gap_seconds=360.0`.
 
-Khi lấy `AVG(NULLIF(gap_seconds, 0.0))`, lượt 1 (không có lượt trước đó) bị đổi sang `NULL` nên bị bỏ qua khỏi mẫu số. Kết quả trung bình khoảng cách giữa các lượt là $(240 + 360) / 2 = 300.0\text{ s}$ (thay vì $(0 + 240 + 360)/3 = 200.0\text{ s}$ bị kéo lệch giả tạo bởi lượt mở đầu!).
+Khi gọi trực tiếp `AVG(gap_seconds)` (không ép `COALESCE` thành `0.0`!), chuẩn SQL tự động bỏ qua `NULL` của lượt 1 khỏi mẫu số mà **vẫn giữ nguyên các khoảng nghỉ `0.0s` có thật** khi hai lượt hỏi xảy ra trong cùng một giây. Kết quả là $(240 + 360) / 2 = 300.0\text{ s}$ (thay vì $(0 + 240 + 360)/3 = 200.0\text{ s}$ bị kéo lệch bởi lượt mở đầu!).
 
 ### 2.4 Hive-style Partitioning
 
@@ -65,7 +65,7 @@ Lưu Parquet thành cấu trúc thư mục `logs_partitioned/event_date=YYYY-MM-
 
 ## 3. Giải phẫu mã nguồn (Code Walkthrough)
 
-Trong [analytics.py](file:///Users/dung.vpt/Desktop/Cloned-Repos/llm-data-engineering-foundations/src/course_pipeline/analytics.py), hàm `write_partitioned_logs` và `summarize_by_model` minh họa rõ cách dùng DuckDB an toàn từ Python:
+Trong [`src/course_pipeline/analytics.py`](https://github.com/tuandung222/llm-data-engineering-foundations/blob/main/src/course_pipeline/analytics.py), hàm `write_partitioned_logs`, `compute_session_metrics` và `summarize_by_model` minh họa cách dùng DuckDB an toàn từ Python:
 
 ```python
 # Trích từ src/course_pipeline/analytics.py
@@ -79,12 +79,31 @@ def _read_expr(logs_path: Path) -> str:
 
 ```python
 # Trích từ src/course_pipeline/analytics.py
-query = f"""
-    COPY (
-        SELECT * FROM {source_expr}
-    ) TO '{escaped_out}'
-    (FORMAT PARQUET, PARTITION_BY (event_date), OVERWRITE_OR_IGNORE 1)
-"""
+        turn_gaps AS (
+            SELECT
+                *,
+                EPOCH(ts - prev_ts) AS gap_seconds
+            FROM ordered_turns
+        )
+        SELECT
+            session_id,
+            ANY_VALUE(user_id) AS user_id,
+            COUNT(*) AS turns,
+            MAX(cumulative_tokens) AS session_tokens,
+            ROUND(AVG(gap_seconds), 1) AS avg_gap_seconds,
+            ROUND(SUM(cost_usd), 5) AS session_cost_usd
+        FROM turn_gaps
+        GROUP BY session_id
+```
+
+```python
+# Trích từ src/course_pipeline/analytics.py
+    query = f"""
+        COPY (
+            SELECT * FROM {source_expr}
+        ) TO '{escaped_out}'
+        (FORMAT PARQUET, PARTITION_BY (event_date), OVERWRITE_OR_IGNORE 1)
+    """
 ```
 
 Chi tiết đáng lưu ý:
@@ -183,7 +202,7 @@ for s in top_sessions:
     )
 ```
 
-**Điều cần quan sát:** Mọi phiên mẫu đều có `turns=3` diễn ra trong cùng ngày với `avg_gap_seconds` khoảng `249s`–`494s` (vài phút giữa mỗi lượt), nhờ hàm sinh dữ liệu đã neo cả 3 lượt cùng `day_offset`. Chi phí phiên không chỉ phụ thuộc `tokens` mà phụ thuộc rất mạnh vào model được gọi (`sess_0045` có 4,318 tokens nhưng rẻ hơn nhiều so với `sess_0033` có 4,471 tokens).
+**Điều cần quan sát:** Mọi phiên mẫu đều có `turns=3` diễn ra trong cùng ngày (toàn bộ 50 phiên có `avg_gap_seconds` trong khoảng `217.5s`–`495.5s`; riêng **top 6** in ra ở trên nằm trong `249.0s`–`494.0s`), nhờ hàm sinh dữ liệu đã neo cả 3 lượt cùng `day_offset`. Chi phí phiên không chỉ phụ thuộc `tokens` mà phụ thuộc rất mạnh vào model được gọi (`sess_0045` có 4,318 tokens nhưng rẻ hơn nhiều so với `sess_0033` có 4,471 tokens).
 
 ### 4.4 Xuất Hive-Partitioned Parquet & kiểm chứng `EXPLAIN` Partition Pruning
 
@@ -226,7 +245,7 @@ with tempfile.TemporaryDirectory() as tmp:
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện
 - **Đánh giá latency bằng trung bình (`AVG`).** *Cách phát hiện:* luôn in song song `P50`, `P95`, `P99` và tách riêng truy vấn cho `status = 'ok'` so với toàn bộ request.
-- **Tính `AVG(gap_seconds)` không dùng `NULLIF(gap_seconds, 0.0)`.** *Hậu quả:* lượt đầu mỗi phiên (`0.0s`) kéo giảm giá trị trung bình giả tạo.
+- **Ép `COALESCE(EPOCH(ts - prev_ts), 0.0)` rồi sửa lại bằng `NULLIF(gap_seconds, 0.0)`.** *Hậu quả:* vô tình xóa mất các khoảng nghỉ `0.0s` có thật khi hai lượt hỏi xảy ra trong cùng 1 giây! *Khắc phục:* giữ nguyên `NULL` tự nhiên của `LAG()` ở lượt đầu và gọi `AVG(gap_seconds)`.
 - **Over-partitioning (phân vùng theo `user_id` hoặc `session_id`).** *Triệu chứng:* sinh hàng trăm nghìn thư mục chứa 1 file nhỏ xíu. *Khắc phục:* chỉ phân vùng theo cột có cardinality thấp/vừa như `event_date`.
 - **Quên tie-breaker trong `ORDER BY` của Window Function.** *Cách phát hiện:* chạy cùng query 2 lần sau khi đảo thứ tự dòng đầu vào; nếu kết quả `LAG()`/`ROW_NUMBER()` thay đổi thì thiếu cột khóa phụ.
 :::
@@ -239,23 +258,23 @@ with tempfile.TemporaryDirectory() as tmp:
 2. **★★ Trung bình:** Viết truy vấn DuckDB tìm top 5 `user_id` có tỷ lệ lỗi (`status != 'ok'`) cao nhất trong số các user có tối thiểu 6 request.
    <details><summary>Gợi ý</summary>Dùng `GROUP BY user_id HAVING COUNT(*) >= 6` và `COUNT(*) FILTER (WHERE status != 'ok')`.</details>
 
-3. **★★★ Nâng cao:** Sửa tạm câu lệnh `EXPLAIN` ở mục 4.4 để lọc theo hàm `WHERE CAST(event_date AS VARCHAR) LIKE '2026-12-19%'` và quan sát xem `Scanning Files` còn là `1/7` hay biến thành `7/7`. Giải thích hiện tượng *non-sargable predicate*.
-   <details><summary>Gợi ý</summary>Bọc cột phân vùng trong hàm chuyển đổi/regex khiến bộ tối ưu không đẩy bộ lọc xuống danh sách tệp được, buộc đọc cả 7 phân vùng.</details>
+3. **★★★ Nâng cao:** Sửa tạm câu lệnh `EXPLAIN` ở mục 4.4 để thử 3 điều kiện lọc: (a) `WHERE CAST(event_date AS VARCHAR) LIKE '2026-12-19%'`, (b) `WHERE CAST(timestamp AS DATE) = DATE '2026-12-19'`, và (c) `WHERE event_date = '2026-12-19' OR model = 'gpt-4o-mini'`. Ghi lại nút `File Filters` và `Scanning Files` của từng câu trên DuckDB 2.0.
+   <details><summary>Gợi ý</summary>Trên DuckDB 2.0, câu (a) **vẫn** prune được còn `1/7` vì bộ tối ưu đánh giá biểu thức thuần trên cột phân vùng `event_date` ở mức metadata tệp! Ngược lại, câu (b) lọc trên cột *không* phải phân vùng (`timestamp`) và câu (c) dùng `OR` với cột `model`, nên cả hai đều mất `File Filters` và phải quét toàn bộ 7 file.</details>
 
 ## 6. Câu hỏi tự kiểm tra
 
 1. Vectorized execution trong DuckDB khác mô hình tuple-at-a-time của hệ OLTP ở điểm nào?
 2. Vì sao cần đặt `event_id` làm cột tie-breaker sau `timestamp` trong `ORDER BY` của Window Function?
-3. Trong hàm `compute_session_metrics`, vì sao ta dùng `AVG(NULLIF(gap_seconds, 0.0))`?
+3. Trong `compute_session_metrics`, vì sao giữ `NULL` cho lượt đầu và gọi `AVG(gap_seconds)` lại đúng hơn `COALESCE(..., 0.0)` + `NULLIF(..., 0.0)`?
 4. Hai tối ưu hóa nào hiển thị đồng thời tại nút `READ_PARQUET` trong `EXPLAIN` ở mục 4.4?
-5. Điều gì xảy ra với `Scanning Files` nếu bạn lọc ngày bằng `WHERE EXTRACT(DAY FROM event_date) = 19`?
+5. Trên DuckDB 2.0, vì sao `WHERE EXTRACT(DAY FROM event_date) = 19` vẫn cắt được còn `1/7` file, trong khi `WHERE CAST(timestamp AS DATE) = DATE '2026-12-19'` lại mất partition pruning?
 
 <details><summary>Đáp án gợi ý</summary>
 1. Mỗi toán tử xử lý theo từng vector cùng cột (mặc định 2048 giá trị trong DuckDB) thay vì từng dòng, tối ưu CPU cache và giảm overhead vòng lặp.<br>
 2. Khi hai sự kiện trùng timestamp, không có tie-breaker thì thứ tự không xác định (non-deterministic), làm sai lệch `ROW_NUMBER()` và `LAG()`.<br>
-3. Để loại giá trị `0.0` nhân tạo của lượt đầu tiên (vì `prev_ts` là `NULL`), tránh kéo thấp thời gian nghỉ trung bình giữa các lượt.<br>
+3. `AVG(gap_seconds)` tự bỏ qua `NULL` ở lượt đầu mà vẫn tính chính xác các khoảng nghỉ `0.0s` hợp lệ nếu hai lượt diễn ra cùng một giây; `NULLIF(..., 0.0)` lại làm sai lệch trung bình trong tình huống đó.<br>
 4. **Partition Pruning** (`Scanning Files: 1/7`) và **Projection Pushdown** (`Projections: cost_usd`).<br>
-5. Bộ lọc bọc hàm thường làm mất khả năng partition pruning (trừ khi engine có rewrite đặc biệt), buộc quét nhiều hoặc toàn bộ file.
+5. DuckDB đánh giá các biểu thức tất định thuần trên cột phân vùng Hive (`event_date`) trực tiếp thành `File Filters` trước khi mở tệp (`"day"(event_date) = 19` → `1/7`). Ngược lại, lọc trên cột không phải khóa phân vùng (`timestamp`) buộc engine mở toàn bộ 7 file để đọc dữ liệu cột đó.
 </details>
 
 ## 7. Tài liệu tham khảo
