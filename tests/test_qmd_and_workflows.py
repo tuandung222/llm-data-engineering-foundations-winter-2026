@@ -34,6 +34,9 @@ def test_quarto_config_and_links() -> None:
     cfg = yaml.safe_load((root / "_quarto.yml").read_text(encoding="utf-8"))
     assert cfg["project"]["type"] == "website"
     assert cfg["project"]["output-dir"] == "_site"
+    render_list = cfg["project"].get("render", [])
+    assert render_list, "_quarto.yml must define explicit project.render list"
+    assert all("data/" not in item for item in render_list), "render must exclude data/"
 
     sidebar_items = cfg["website"]["sidebar"]["contents"]
     navbar_items = cfg["website"]["navbar"]["left"]

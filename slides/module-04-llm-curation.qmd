@@ -97,4 +97,4 @@ uv run python labs/lab04_curation_pipeline.py
 uv run pytest tests/test_curation.py tests/test_schemas_and_orchestrator.py
 ```
 
-- Đọc đầy đủ tại `docs/04-llm-curation.qmd` và `docs/05-schemas-versioning.qmd`.
+- Đọc đầy đủ tại [Module 04 — LLM Data Curation](../docs/04-llm-curation.qmd) và [Module 05 — Schema & Versioning](../docs/05-schemas-versioning.qmd).

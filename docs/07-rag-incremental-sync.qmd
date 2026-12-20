@@ -69,11 +69,16 @@ from course_pipeline.sample_data import get_sample_data_dir
 
 rag_docs_dir = get_sample_data_dir() / "rag_docs"
 sample_doc = (rag_docs_dir / "03_dedup_minhash.md").read_text(encoding="utf-8")
-chunks = chunk_markdown("03_dedup_minhash.md", sample_doc, max_chars=260, overlap=50)
+chunks = chunk_markdown("03_dedup_minhash.md", sample_doc, max_chars=140, overlap=35)
 
 print(f"Tổng số chunks sinh ra: {len(chunks)}\n")
 for ch in chunks:
     print(f"- {ch.chunk_id} | heading='{ch.heading}' | len={len(ch.text)} chars | hash={ch.chunk_hash[:10]}...")
+
+if len(chunks) >= 2 and chunks[0].heading == chunks[1].heading:
+    print("\nĐoạn overlap giữa chunk 1 và chunk 2:")
+    print("  Cuối c001:", repr(chunks[0].text[-40:]))
+    print("  Đầu  c002:", repr(chunks[1].text[:40]))
 ```
 
 ### 3.2 Vòng đời 3 lần đồng bộ & Kiểm chứng xóa sạch chunk mồ côi

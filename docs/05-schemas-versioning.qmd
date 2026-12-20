@@ -140,9 +140,17 @@ from pathlib import Path
 
 import polars as pl
 
+import re
+
 from course_pipeline.curation import curate_corpus
 from course_pipeline.sample_data import get_sample_data_dir
 from course_pipeline.schemas import DatasetManifest, compute_file_sha256, write_manifest
+
+_VI_CHAR_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡ"
+    r"ùúụủũưừứựửữỳýỵỷỹđÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨ"
+    r"ÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
+)
 
 data_dir = get_sample_data_dir()
 raw = [json.loads(l) for l in (data_dir / "raw_corpus.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -153,7 +161,7 @@ sft_candidates = [
     {
         "id": r["id"],
         "source": r["source"],
-        "language": "vi" if r["source"] in {"community_vi", "support_chat"} else "en",
+        "language": "vi" if _VI_CHAR_RE.search(r["text"]) else "en",
         "messages": [
             {"role": "user", "content": r["prompt"]},
             {"role": "assistant", "content": r["response"]},

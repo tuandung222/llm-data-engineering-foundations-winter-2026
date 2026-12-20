@@ -119,4 +119,4 @@ make capstone
 
 - **SQL vững + Parquet + Polars/DuckDB + Idempotent Pipeline + Incremental RAG**
 - Đó là bộ kỹ năng đòn bẩy lớn nhất cho một NLP/LLM Data Scientist hiện đại.
-- Mở bài giảng chi tiết đầu tiên tại `docs/01-formats-storage.qmd`.
+- Mở bài giảng chi tiết đầu tiên: [Module 01 — Storage & Formats](../docs/01-formats-storage.qmd).

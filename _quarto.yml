@@ -1,6 +1,12 @@
 project:
   type: website
   output-dir: _site
+  render:
+    - index.qmd
+    - syllabus.qmd
+    - "docs/*.qmd"
+    - "slides/*.qmd"
+    - "reports/*.qmd"
 
 website:
   title: "Data Engineering cho NLP/LLM"
@@ -36,6 +42,9 @@ website:
           - docs/06-orchestration-reliability.qmd
           - docs/07-rag-incremental-sync.qmd
           - docs/08-capstone-e2e.qmd
+      - section: "Slide giảng dạy"
+        contents:
+          - slides/index.qmd
       - section: "Báo cáo tự động"
         contents:
           - reports/latest-quality-report.qmd

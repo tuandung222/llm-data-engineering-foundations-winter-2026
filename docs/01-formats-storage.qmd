@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
         )
 ```
 
-Quan sát thấy ngay: cột `meta_tag` hoặc `source` có độ lặp cao đạt tỷ lệ nén rất ấn tượng nhờ Dictionary encoding + Zstd, trong khi cột `text` chứa nội dung phong phú vẫn giảm đáng kể dung lượng.
+Quan sát kết quả thực tế rất thú vị: các cột cardinality thấp như `source` và `meta_tag` đã được **Dictionary Encoding** nén gọn xuống chỉ ~178–234 bytes *trước khi* qua Zstd (nên tỷ lệ nén của riêng lớp Zstd xấp xỉ `~1.0x`), còn các cột văn bản dài (`prompt`, `response`, `text`) đạt tỷ lệ nén **4.7×–6.7×** cực kỳ ấn tượng dưới Zstd.
 
 ### 3.2 Thử nghiệm Projection Pushdown (đọc 1 cột vs toàn bộ bảng)
 

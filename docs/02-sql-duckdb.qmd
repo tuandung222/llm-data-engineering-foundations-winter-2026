@@ -167,6 +167,17 @@ with tempfile.TemporaryDirectory() as tmp:
             """
         ).fetchone()
         print(f"Ngày 2026-12-19: {cnt_one_day[0]} requests, tổng chi phí ${cnt_one_day[1]}")
+
+        plan_rows = conn.execute(
+            f"""
+            EXPLAIN SELECT COUNT(*), ROUND(SUM(cost_usd), 4)
+            FROM read_parquet('{glob_pattern}', hive_partitioning=true)
+            WHERE event_date = '2026-12-19'
+            """
+        ).fetchall()
+        print("\n=== EXPLAIN (kiểm chứng Hive Partition Pruning) ===")
+        for _name, plan_text in plan_rows:
+            print(plan_text)
 ```
 
 ::: {.callout-warning}

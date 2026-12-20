@@ -134,7 +134,9 @@ funnel_vals = [
     curation_stats["after_contamination_count"],
 ]
 bars1 = ax1.bar(funnel_labels, funnel_vals, color=["#6c757d", "#0d6efd", "#0dcaf0", "#20c997", "#198754"])
-ax1.set_title("Capstone Curation Funnel (120 -> 67 SFT)")
+ax1.set_title(
+    f"Capstone Curation Funnel ({curation_stats['input_count']} -> {curation_stats['output_count']} SFT)"
+)
 ax1.set_ylabel("Số bản ghi")
 ax1.bar_label(bars1, padding=3, fontsize=8.5)
 ax1.set_ylim(0, max(funnel_vals) * 1.15)
@@ -153,9 +155,13 @@ ax2.set_ylim(0, max(m_costs) * 1.22)
 ax2.tick_params(axis="x", rotation=10)
 
 ax2_twin = ax2.twinx()
-ax2_twin.plot(m_names, m_p95, color="#dc3545", marker="o", linewidth=2, label="P95 Latency (ms)")
+lines2 = ax2_twin.plot(m_names, m_p95, color="#dc3545", marker="o", linewidth=2, label="P95 Latency (ms)")
 ax2_twin.set_ylabel("P95 Latency (ms)", color="#dc3545")
 ax2_twin.set_ylim(0, max(m_p95) * 1.25)
+
+h1, l1 = ax2.get_legend_handles_labels()
+h2, l2 = ax2_twin.get_legend_handles_labels()
+ax2.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8)
 
 plt.tight_layout()
 plt.show()

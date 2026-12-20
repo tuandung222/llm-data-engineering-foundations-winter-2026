@@ -95,4 +95,4 @@ make lint
 make test
 ```
 
-- Xem chi tiết tại `docs/06-orchestration-reliability.qmd`, `docs/07-rag-incremental-sync.qmd` và `docs/08-capstone-e2e.qmd`.
+- Xem chi tiết tại [Module 06 — Orchestration](../docs/06-orchestration-reliability.qmd), [Module 07 — RAG Sync](../docs/07-rag-incremental-sync.qmd) và [Module 08 — Capstone](../docs/08-capstone-e2e.qmd).

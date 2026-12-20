@@ -63,9 +63,9 @@ import numpy as np
 
 s = np.linspace(0.0, 1.0, 200)
 configs = [
-    (16, 4, "b=16, r=4 (ngưỡng ~0.50)", "#198754"),
-    (16, 8, "b=16, r=8 (ngưỡng ~0.70)", "#0d6efd"),
-    (8, 16, "b=8, r=16 (ngưỡng ~0.85)", "#dc3545"),
+    (16, 4, "b=16, r=4, m=64 (ngưỡng ~0.50)", "#198754"),
+    (8, 8, "b=8, r=8, m=64 (ngưỡng ~0.77)", "#0d6efd"),
+    (4, 16, "b=4, r=16, m=64 (ngưỡng ~0.92)", "#dc3545"),
 ]
 
 fig, ax = plt.subplots(figsize=(8.2, 3.8))
@@ -83,6 +83,11 @@ ax.grid(alpha=0.25)
 plt.tight_layout()
 plt.show()
 ```
+
+::: {.callout-note}
+## Vì sao `contamination_removed = 8` dù ta chỉ gắn nhãn 5 mẫu cố ý lộ đề?
+Ở bộ mẫu `raw_corpus.jsonl`, có **5 bản ghi** được chèn nguyên văn từ `eval_benchmark.jsonl` và **3 bản ghi sạch khác** vô tình chia sẻ cùng một cụm **5-gram từ** phổ biến với câu hỏi eval (ví dụ cụm *"in a local first duckdb"* hay *"what is the primary benefit"*). Đây chính là bài học thực tế về **độ nhạy của $n$**: `n=5` lọc chặt (tránh false negative nhưng tăng false positive), trong khi các bộ corpus quy mô lớn như GPT-3 / Dolma thường dùng `n=8` đến `n=13`.
+:::
 
 ### 2.3 Chống Data Contamination (Ngăn lộ đề Eval)
 
@@ -160,6 +165,11 @@ ax.set_xlim(0, max(counts) * 1.15)
 plt.tight_layout()
 plt.show()
 ```
+
+::: {.callout-note}
+## Vì sao `contamination_removed = 8` dù ta chỉ gắn nhãn 5 mẫu cố ý lộ đề?
+Ở bộ mẫu `raw_corpus.jsonl`, có **5 bản ghi** được chèn nguyên văn từ `eval_benchmark.jsonl` và **3 bản ghi sạch khác** vô tình chia sẻ cùng một cụm **5-gram từ** phổ biến với câu hỏi eval (ví dụ cụm *"in a local first duckdb"* hay *"what is the primary benefit"*). Đây chính là bài học thực tế về **độ nhạy của $n$**: `n=5` lọc chặt (tránh false negative nhưng tăng false positive), trong khi các bộ corpus quy mô lớn như GPT-3 / Dolma thường dùng `n=8` đến `n=13`.
+:::
 
 ### 3.3 Kiểm tra kết quả Che giấu PII thực tế
 
