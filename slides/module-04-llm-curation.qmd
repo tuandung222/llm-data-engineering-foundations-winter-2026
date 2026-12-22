@@ -1,5 +1,5 @@
 ---
-title: "Module 04 & 05 — Data Curation & Data Contracts cho LLM"
+title: "Module 04 & 05 - Data Curation & Data Contracts cho LLM"
 subtitle: "Phễu chi phí tăng dần, toán học MinHash LSH, Contamination, PII & Pydantic DLQ"
 format:
   revealjs:
@@ -17,14 +17,14 @@ format:
 - **Data contamination** tạo điểm benchmark cao giả tạo.
 - **PII** (email, SĐT, API key, CCCD) gây rủi ro rò rỉ thông tin nhạy cảm.
 
-## 2. Nguyên tắc xếp phễu: Rẻ trước — Đắt sau
+## 2. Nguyên tắc xếp phễu: Rẻ trước - Đắt sau
 
 ```{mermaid}
 %%| echo: false
 %%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TD
-    A["Raw Corpus (120)"] --> B["1. Heuristic Filter — O(n)"]
-    B --> C["2. Exact Dedup SHA-256 — O(n)"]
+    A["Raw Corpus (120)"] --> B["1. Heuristic Filter - O(n)"]
+    B --> C["2. Exact Dedup SHA-256 - O(n)"]
     C --> D["3. Near-Dedup MinHash LSH"]
     D --> E["4. Contamination Check (5-gram)"]
     E --> F["5. PII Redaction -> Clean SFT (67)"]
@@ -100,4 +100,4 @@ uv run python labs/lab04_curation_pipeline.py
 uv run pytest tests/test_curation.py tests/test_schemas_and_orchestrator.py
 ```
 
-- Đọc đầy đủ tại [Module 04 — LLM Data Curation](../docs/04-llm-curation.qmd) và [Module 05 — Schema & Versioning](../docs/05-schemas-versioning.qmd).
+- Đọc đầy đủ tại [Module 04: LLM Data Curation](../docs/04-llm-curation.qmd) và [Module 05: Schema & Versioning](../docs/05-schemas-versioning.qmd).

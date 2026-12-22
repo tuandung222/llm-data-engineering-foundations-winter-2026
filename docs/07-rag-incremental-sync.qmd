@@ -1,5 +1,5 @@
 ---
-title: "Module 07 — Data Ingestion Pipeline cho RAG (Incremental Sync)"
+title: "Module 07: Data Ingestion Pipeline cho RAG (Incremental Sync)"
 subtitle: "Structure-aware Markdown chunking, 4-state sync trong ACID transaction & Hybrid RRF"
 ---
 
@@ -57,7 +57,7 @@ $$
 
 Trong môi trường học tập và CI offline, khóa học dùng `HashingEmbedder(dim=64)` (băm word tokens và 3-char n-grams bằng SHA-256 rồi chuẩn hóa L2). Cần nói rõ giới hạn: **`HashingEmbedder` là lexical feature hashing**, *không* phải mô hình ngữ nghĩa sâu nên không nhận diện được từ đồng nghĩa như `"ô tô"` ↔ `"xe hơi"`. Thiết kế adapter giúp production thay thế bằng mô hình embedding thực (như `bge-m3`, `multilingual-e5`, hoặc API) implement cùng phương thức `.embed(text) -> list[float]` mà không phải sửa logic sync của `DuckDBVectorStore`.
 
-### 2.4 Reciprocal Rank Fusion (RRF) — Tính tay ví dụ
+### 2.4 Reciprocal Rank Fusion (RRF) - Tính tay ví dụ
 
 Theo Cormack, Clarke & Buettcher (2009), điểm RRF hợp nhất nhiều bảng xếp hạng mà không phụ thuộc thang điểm gốc:
 
@@ -132,7 +132,7 @@ Chi tiết đáng lưu ý:
 - Chốt chặn `if all(v == 0.0 for v in query_vec): return []` và kiểm tra `math.isnan(...)` ngăn truy vấn toàn dấu câu (`"!!!"`) gây chia 0 trả về `NaN` và nổi lên hạng 1!
 - Mở kết nối tìm kiếm với `read_only=True` tránh giữ khóa ghi không cần thiết.
 - `FLOAT[]` (mảng biến thiên) và `FLOAT[N]` (kích thước cố định) đều chạy sạch trên DuckDB 2.0; **lưu ý khi bật chỉ mục ANN `vss` (HNSW)** thì bắt buộc khai báo `FLOAT[N]` cố định.
-- **Brute-force vs ANN:** `list_cosine_similarity` quét tuyến tính $O(N \cdot d)$ — rất nhanh với vài nghìn đến vài chục nghìn chunk trên CPU. Ở quy mô hàng triệu chunk, cần chuyển sang chỉ mục **ANN** (`HNSW` / `IVF`) như DuckDB `vss`, `pgvector`, Qdrant hoặc Milvus.
+- **Brute-force vs ANN:** `list_cosine_similarity` quét tuyến tính $O(N \cdot d)$ - rất nhanh với vài nghìn đến vài chục nghìn chunk trên CPU. Ở quy mô hàng triệu chunk, cần chuyển sang chỉ mục **ANN** (`HNSW` / `IVF`) như DuckDB `vss`, `pgvector`, Qdrant hoặc Milvus.
 - Vì sao không dùng `mtime` của tệp để kiểm tra thay đổi? Khi chạy `git checkout` trên CI runner, toàn bộ `mtime` được cập nhật về thời điểm checkout dù nội dung không hề đổi -> băm SHA-256 tránh toàn bộ việc re-embed thừa.
 
 ## 4. Thực nghiệm chạy thật
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
 **Điều cần quan sát:**
 - Lần 2 đạt **`embedded_chunks=0`** vì cả 4 tệp khớp `doc_hash`.
 - Lần 3 ghi nhận `modified_docs=1, deleted_docs=1, unchanged_docs=2, embedded_chunks=3, deleted_chunks=4, total_chunks=7`.
-- Truy vấn trực tiếp bảng `chunks` xác nhận `orphan_cnt = 0` — không còn chunk nào của `04_rag_sync.md` tồn tại.
+- Truy vấn trực tiếp bảng `chunks` xác nhận `orphan_cnt = 0` - không còn chunk nào của `04_rag_sync.md` tồn tại.
 
 ### 4.3 Trực quan hóa Cosine Top-3 & tính điểm Hybrid RRF
 
@@ -259,7 +259,7 @@ for row in hybrid:
     print(f"- RRF={row['rrf_score']:.5f} | dense={row['score']:.4f} | {row['doc_id']} | {row['heading']}")
 ```
 
-**Điều cần quan sát:** Khác với truy vấn thuần từ khóa, ở truy vấn lai tiếng Việt–Anh này, **dense ranking** xếp `Near-deduplication với MinHash LSH` hạng 1 còn `Exact deduplication` hạng 2; trong khi **keyword ranking** lại xếp `Exact deduplication` cao hơn vì khớp nhiều từ đơn hơn. **RRF (`k=60`)** cân bằng hai bảng xếp hạng độc lập (nếu hai nguồn đồng hạng 1 thì đạt `2/61 ≈ 0.03279`; khi lệch hạng `1 + 2` thì `1/61 + 1/62 ≈ 0.03252`). Lưu ý đây là demo trên 3 ứng viên (`dense_hits`); trong hệ thống thực tế, bạn lấy top-K rộng hơn (ví dụ 50 ứng viên từ dense + 50 từ BM25 độc lập — Robertson & Zaragoza, 2009) rồi mới hợp nhất RRF.
+**Điều cần quan sát:** Khác với truy vấn thuần từ khóa, ở truy vấn lai tiếng Việt–Anh này, **dense ranking** xếp `Near-deduplication với MinHash LSH` hạng 1 còn `Exact deduplication` hạng 2; trong khi **keyword ranking** lại xếp `Exact deduplication` cao hơn vì khớp nhiều từ đơn hơn. **RRF (`k=60`)** cân bằng hai bảng xếp hạng độc lập (nếu hai nguồn đồng hạng 1 thì đạt `2/61 ≈ 0.03279`; khi lệch hạng `1 + 2` thì `1/61 + 1/62 ≈ 0.03252`). Lưu ý đây là demo trên 3 ứng viên (`dense_hits`); trong hệ thống thực tế, bạn lấy top-K rộng hơn (ví dụ 50 ứng viên từ dense + 50 từ BM25 độc lập - Robertson & Zaragoza, 2009) rồi mới hợp nhất RRF.
 
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện

@@ -1,5 +1,5 @@
 ---
-title: "Module 01 — Storage & Data Formats cho NLP/LLM"
+title: "Module 01: Storage & Data Formats cho NLP/LLM"
 subtitle: "Bố cục vật lý Row-oriented vs Columnar, giải phẫu Parquet, Arrow IPC và streaming O(batch_size)"
 ---
 
@@ -40,7 +40,7 @@ Giả sử ta có 3 bản ghi với 3 cột `(id, source, text)`. Trên đĩa (m
   `[r1.id, r2.id, r3.id] [r1.source, r2.source, r3.source] [r1.text, r2.text, r3.text]`
   - Giá trị cùng kiểu, cùng phân phối nằm liền kề nhau, giúp thuật toán nén (Dictionary, RLE, Zstd) khai thác tối đa độ lặp lại cục bộ.
   - Đọc **chỉ cột `source`** chỉ nhảy tới vùng byte của cột `source` và bỏ qua hoàn toàn các cột khác.
-  - Ghi thêm một dòng đơn lẻ không tối ưu — dữ liệu nên được gom theo lô lớn (batch / row group).
+  - Ghi thêm một dòng đơn lẻ không tối ưu - dữ liệu nên được gom theo lô lớn (batch / row group).
 
 ### 2.2 Giải phẫu tệp Apache Parquet
 
@@ -87,10 +87,10 @@ Khi *đọc*, reader thực hiện theo 3 bước:
 
 ## 3. Tính tay nhanh chi phí mã hóa & lưu trữ
 
-Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân biệt (`community_vi` 12 B, `docs_en` 7 B, `web_crawl` 9 B, `support_chat` 12 B — trung bình **10.0 bytes/giá trị**):
+Xét một cột `source` có 100,000 dòng nhưng chỉ có 4 giá trị phân biệt (`community_vi` 12 B, `docs_en` 7 B, `web_crawl` 9 B, `support_chat` 12 B - trung bình **10.0 bytes/giá trị**):
 
 - **Không dùng Dictionary (JSONL lặp cả khóa lẫn giá trị):** riêng giá trị tốn $\approx 1{,}000{,}000\text{ B}$, cộng tên khóa `"source": "",` ($\approx 13\text{ B/dòng}$) thành khoảng **2.3 MB** cho một cột đơn lẻ.
-- **Dùng Dictionary Encoding + Bit-packing (Parquet):** lưu bảng từ điển 4 chuỗi ($40\text{ B}$ dữ liệu chuỗi gốc, cộng $4 \times 4\text{ B}$ tiền tố độ dài thành $56\text{ B}$ ở mã hóa `PLAIN` `BYTE_ARRAY`), và mỗi dòng chỉ lưu một chỉ số nguyên **2 bits** (vì $\lceil \log_2 4 \rceil = 2$). Phần dữ liệu chỉ số tốn $100{,}000 \times 2 / 8 = 25{,}000\text{ B}$ ($\approx 25\text{ KB}$) — trước cả bước nén Zstd!
+- **Dùng Dictionary Encoding + Bit-packing (Parquet):** lưu bảng từ điển 4 chuỗi ($40\text{ B}$ dữ liệu chuỗi gốc, cộng $4 \times 4\text{ B}$ tiền tố độ dài thành $56\text{ B}$ ở mã hóa `PLAIN` `BYTE_ARRAY`), và mỗi dòng chỉ lưu một chỉ số nguyên **2 bits** (vì $\lceil \log_2 4 \rceil = 2$). Phần dữ liệu chỉ số tốn $100{,}000 \times 2 / 8 = 25{,}000\text{ B}$ ($\approx 25\text{ KB}$) - trước cả bước nén Zstd!
 
 > **Lưu ý về dữ liệu nhỏ:** Ở tập mẫu chỉ có 120 dòng, sau khi Dictionary Encoding nén cột `source` và `meta_tag` xuống còn khoảng 180–240 bytes, lớp nén Zstd phía sau có thể không nén thêm được nữa (thậm chí nhỉnh hơn vài byte do frame header của Zstd). Điều này hoàn toàn bình thường và sẽ thấy rõ trong thực nghiệm mục 5.
 
@@ -319,8 +319,8 @@ print("3 ID đầu của batch 0 :", first_batch_ids)
 
 ## 8. Tài liệu tham khảo
 
-- ⭐ **Apache Parquet Format Specification** — Apache Software Foundation (`parquet-format`). Mô tả chi tiết bố cục `Row Group`, `Column Chunk`, `Data Page`, encoding và `Footer`.
-- ⭐ **Apache Arrow Columnar Format Specification** — Apache Software Foundation. Đặc tả bố cục bộ nhớ dạng cột và giao thức IPC zero-copy.
+- ⭐ **Apache Parquet Format Specification** - Apache Software Foundation (`parquet-format`). Mô tả chi tiết bố cục `Row Group`, `Column Chunk`, `Data Page`, encoding và `Footer`.
+- ⭐ **Apache Arrow Columnar Format Specification** - Apache Software Foundation. Đặc tả bố cục bộ nhớ dạng cột và giao thức IPC zero-copy.
 - **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (Chương 3: Column-Oriented Storage).
 
 ## 9. Góc tiếng Việt

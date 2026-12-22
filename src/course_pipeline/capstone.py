@@ -85,7 +85,7 @@ def _render_report_qmd(
     after_contam = cs["after_contamination_count"]
 
     return f"""---
-title: "Data Quality Report — Capstone Pipeline"
+title: "Data Quality Report - Capstone Pipeline"
 subtitle: "Báo cáo tự động sinh cho lần chạy {run_date}"
 ---
 
@@ -100,12 +100,12 @@ và xuất bản lên GitHub Pages qua GitHub Actions.
 
 | Bước xử lý | Số bản ghi bị loại | Số bản ghi còn lại |
 | --- | ---: | ---: |
-| Dữ liệu đầu vào (`raw_corpus.jsonl`) | — | {cs["input_count"]} |
+| Dữ liệu đầu vào (`raw_corpus.jsonl`) | - | {cs["input_count"]} |
 | Heuristic Quality Filter | {cs["quality_removed"]} | {cs["after_quality_count"]} |
 | Exact Deduplication (SHA-256) | {cs["exact_dup_removed"]} | {cs["after_exact_dedup_count"]} |
 | Near-Deduplication (MinHash LSH) | {cs["near_dup_removed"]} | {cs["after_near_dedup_count"]} |
 | Contamination Check (`eval_benchmark`) | {cs["contamination_removed"]} | {after_contam} |
-| **Đầu ra cuối (SFT-ready)** | — | **{cs["output_count"]} ({cs["retention_rate_pct"]}%)** |
+| **Đầu ra cuối (SFT-ready)** | - | **{cs["output_count"]} ({cs["retention_rate_pct"]}%)** |
 
 ### Chi tiết lý do loại ở Heuristic Filter
 

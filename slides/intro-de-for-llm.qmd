@@ -14,7 +14,7 @@ format:
 
 > Một NLP/LLM Data Scientist có cần biết Data Engineering không?
 
-- **Câu trả lời ngắn:** Rất nên — thậm chí gần như bắt buộc ở mức cơ bản đến khá.
+- **Câu trả lời ngắn:** Rất nên - thậm chí gần như bắt buộc ở mức cơ bản đến khá.
 - Chất lượng **pre-training, SFT và RAG** phụ thuộc trực tiếp vào độ sạch, tính toàn vẹn và khả năng cập nhật của dữ liệu.
 - Pipeline dữ liệu là phần nền tảng quyết định tính tái lập của mọi thí nghiệm mô hình.
 
@@ -125,4 +125,4 @@ make capstone
 
 - **SQL vững + Parquet + Polars/DuckDB + Idempotent Pipeline + Incremental RAG**
 - Đó là bộ kỹ năng đòn bẩy lớn nhất cho một NLP/LLM Data Scientist hiện đại.
-- Mở bài giảng chi tiết đầu tiên: [Module 01 — Storage & Formats](../docs/01-formats-storage.qmd).
+- Mở bài giảng chi tiết đầu tiên: [Module 01: Storage & Formats](../docs/01-formats-storage.qmd).

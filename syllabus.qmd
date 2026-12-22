@@ -13,49 +13,49 @@ subtitle: "Lộ trình 8 Module, bài tập phân tầng và bảng tự kiểm 
 
 ## 2. Chi tiết từng Module
 
-### Module 01 — Storage & Data Formats cho NLP/LLM (~2.0 giờ)
+### Module 01: Storage & Data Formats cho NLP/LLM (~2.0 giờ)
 - **Mục tiêu:** Phân biệt bố cục vật lý dạng dòng vs dạng cột; hiểu cấu trúc Row Group, Column Chunk, Data Page, Compression (Zstd vs Snappy) và Footer statistics trong Parquet; hiểu zero-copy memory của Arrow IPC.
 - **Code & Lab:** `src/course_pipeline/formats.py`, `labs/lab01_formats_benchmark.py`.
 - **Thực hành bắt buộc:** Đo kích thước & thời gian đọc/ghi 4 định dạng; đọc kiểm tra metadata Parquet và thực nghiệm projection pushdown.
 - **Thử thách mở rộng:** So sánh nén `zstd` vs `snappy` vs `gzip` trên cột text dài và đọc streaming file JSONL theo batch cố định 16/64 dòng.
 
-### Module 02 — SQL thực chiến trên LLM Logs với DuckDB (~2.5 giờ)
+### Module 02: SQL thực chiến trên LLM Logs với DuckDB (~2.5 giờ)
 - **Mục tiêu:** Sử dụng DuckDB in-process OLAP; tính P50/P95 latency (`quantile_cont`) và error rate bằng `FILTER (WHERE ...)`; viết CTE + Window Functions (`ROW_NUMBER`, `SUM OVER`, `LAG`) theo phiên hội thoại; xuất Hive-style partitioned Parquet (`event_date=...`).
 - **Code & Lab:** `src/course_pipeline/analytics.py`, `labs/lab02_duckdb_llm_logs.py`.
 - **Thực hành bắt buộc:** Phân tích KPI của 3 model và xác định top 5 phiên chat tốn nhiều token nhất.
 - **Thử thách mở rộng:** Chạy `EXPLAIN` kiểm tra partition pruning khi lọc 1 ngày duy nhất trên thư mục `logs_partitioned/`.
 
-### Module 03 — Xử lý dữ liệu lớn với Polars Lazy API (~2.0 giờ)
+### Module 03: Xử lý dữ liệu lớn với Polars Lazy API (~2.0 giờ)
 - **Mục tiêu:** Phân biệt Eager vs Lazy execution; đọc kế hoạch thực thi (`explain(optimized=True)`) để thấy Predicate & Projection Pushdown; dùng đúng API Polars hiện đại (`1.x/2.x`: `pl.len()`, `str.len_chars()`, `group_by()`).
 - **Code:** `src/course_pipeline/transform.py`.
 - **Thực hành bắt buộc:** Xây `LazyFrame` chuẩn hóa khoảng trắng, ước lượng token và phân loại sơ bộ `vi` vs `en`.
 - **Thử thách mở rộng:** Đọc bảng ma trận quyết định chọn công cụ (**Pandas vs Polars vs DuckDB vs Ray Data vs PySpark**) và thử `sink_parquet` streaming.
 
-### Module 04 — Data Curation đặc thù cho LLM (~3.0 giờ)
+### Module 04: Data Curation đặc thù cho LLM (~3.0 giờ)
 - **Mục tiêu:** Hiểu nguyên tắc sắp xếp phễu lọc từ chi phí thấp đến cao; nắm toán học MinHash + LSH (k-shingles, Jaccard similarity, xác suất đường cong chữ S $1 - (1 - s^r)^b$); triển khai kiểm tra **data contamination** bằng 5-gram overlap và che **PII** theo thứ tự regex an toàn.
 - **Code & Lab:** `src/course_pipeline/curation.py`, `labs/lab04_curation_pipeline.py`.
 - **Thực hành bắt buộc:** Vẽ biểu đồ S-curve của LSH và biểu đồ phễu sống sót qua 5 bước lọc.
 - **Thử thách mở rộng:** Thay đổi `threshold` MinHash LSH (0.5 vs 0.7 vs 0.85) để đo đánh đổi giữa precision và recall của quá trình khử trùng lặp.
 
-### Module 05 — Data Quality, Schema Validation & Versioning (~2.0 giờ)
+### Module 05: Data Quality, Schema Validation & Versioning (~2.0 giờ)
 - **Mục tiêu:** Thiết kế Data Contract bằng **Pydantic v2** (`field_validator`, `model_validator`); phân tách bản ghi hợp lệ và bản ghi lỗi (Quarantine / Dead-Letter Queue); tạo `DatasetManifest` với mã băm **SHA-256** để truy vết lineage.
 - **Code:** `src/course_pipeline/schemas.py`.
 - **Thực hành bắt buộc:** Kiểm thử 5 mẫu bản ghi lỗi phổ biến (khoảng trắng rỗng, thiếu lượt assistant, sai ngôn ngữ...) và xác nhận kiểm tra chống giả mạo SHA-256.
 - **Thử thách mở rộng:** Bổ sung trường kiểm tra giới hạn `token_estimate <= 32768` và xuất danh sách bản ghi lỗi ra file JSONL riêng.
 
-### Module 06 — Pipeline chuẩn kỹ thuật: Orchestration & Reliability (~2.0 giờ)
+### Module 06: Pipeline chuẩn kỹ thuật: Orchestration & Reliability (~2.0 giờ)
 - **Mục tiêu:** Hiểu sâu khái niệm **Idempotency** ($f(f(x)) = f(x)$), sắp xếp topo DAG (Kahn's algorithm), kiểm tra chu trình, cơ chế **checkpoint/resume**, **retry** cho lỗi tạm thời và **atomic write** trên POSIX (`mkstemp` cùng thư mục + `fsync` + `os.replace`).
 - **Code:** `src/course_pipeline/orchestrator.py`.
 - **Thực hành bắt buộc:** Mô phỏng một task lỗi ở lần 1 rồi tự hồi phục ở lần retry; chạy lại cùng `run_id` để thấy cơ chế skip task đã `completed`.
 - **Thử thách mở rộng:** Thêm hàm tính thời gian chờ `exponential_backoff_with_jitter(attempt)` vào tác vụ mô phỏng lỗi mạng.
 
-### Module 07 — Data Ingestion Pipeline cho RAG (~2.5 giờ)
+### Module 07: Data Ingestion Pipeline cho RAG (~2.5 giờ)
 - **Mục tiêu:** Phân biệt pipeline nạp ngoại tuyến và truy vấn trực tuyến; thiết kế chunking giữ heading metadata + overlap; xây dựng máy trạng thái 4 nhánh (`added`, `modified`, `deleted`, `unchanged`) đồng bộ tăng dần trong transaction ACID của DuckDB; hiểu cách nâng cấp lên Hybrid Search (BM25 + Dense + RRF).
 - **Code & Lab:** `src/course_pipeline/rag_ingest.py`, `labs/lab07_rag_incremental_sync.py`.
 - **Thực hành bắt buộc:** Chạy vòng đời 3 lần sync (Initial -> No-op 0 re-embeds -> Modify 1 + Delete 1) và vẽ biểu đồ điểm cosine similarity top-k.
 - **Thử thách mở rộng:** Tự định nghĩa một `Embedder` mới implement cùng interface `embed(text) -> list[float]` (ví dụ TF-IDF hoặc gọi local model) và cắm vào `DuckDBVectorStore`.
 
-### Module 08 — Capstone End-to-End & CI/CD DataOps (~2.0 giờ)
+### Module 08: Capstone End-to-End & CI/CD DataOps (~2.0 giờ)
 - **Mục tiêu:** Tích hợp toàn bộ 6 tác vụ thành một DAG hoàn chỉnh; viết **Data Quality Gates** tự động chặn release kém chất lượng; đọc hiểu và tùy biến 4 GitHub Actions workflows (`deploy-docs.yml`, `test-labs.yml`, `demo-daily-pipeline.yml`, `lint-and-guard.yml`).
 - **Code:** `src/course_pipeline/capstone.py`, `.github/workflows/*.yml`.
 - **Thực hành bắt buộc:** Chạy `python -m course_pipeline.capstone` tạo SFT Parquet, `manifest.json`, `rag_index.duckdb` và `reports/latest-quality-report.qmd`.

@@ -1,5 +1,5 @@
 ---
-title: "Module 04 — Data Curation đặc thù cho LLM"
+title: "Module 04: Data Curation đặc thù cho LLM"
 subtitle: "Phễu lọc chi phí tăng dần, toán học MinHash LSH, n-gram decontamination và che giấu PII"
 ---
 
@@ -44,14 +44,14 @@ flowchart TD
 
 Với $N$ văn bản, so sánh Jaccard từng cặp trực tiếp đòi hỏi $\binom{N}{2} = \frac{N(N-1)}{2} = O(N^2)$ phép tính (với $N = 10^6$, con số này xấp xỉ $5 \times 10^{11}$ cặp).
 
-**Bước 1 — $k$-Shingling & Jaccard Similarity:**
+**Bước 1 - $k$-Shingling & Jaccard Similarity:**
 Biểu diễn mỗi văn bản $A$ thành tập $S(A)$ gồm các cụm $k$ từ liên tiếp (trong code dùng $k = 3$; fallback 4 ký tự nếu văn bản dưới 3 từ). Độ tương đồng Jaccard là:
 
 $$
 J(A, B) = \frac{|S(A) \cap S(B)|}{|S(A) \cup S(B)|} \in [0, 1]
 $$
 
-**Bước 2 — Định lý MinHash (Broder, 1997):**
+**Bước 2 - Định lý MinHash (Broder, 1997):**
 Với một hoán vị ngẫu nhiên $\pi$ trên không gian shingle, đặt $h_{\pi}(A) = \min_{x \in S(A)} \pi(x)$. Vì phần tử nhỏ nhất trong $S(A) \cup S(B)$ có xác suất đều nhau để rơi vào bất kỳ phần tử nào của hợp, sự kiện $h_{\pi}(A) = h_{\pi}(B)$ xảy ra chính xác khi phần tử nhỏ nhất đó thuộc giao $S(A) \cap S(B)$:
 
 $$
@@ -60,7 +60,7 @@ $$
 
 Do đó, ta chỉ cần lưu chữ ký cố định gồm $m$ hàm băm (`num_perm = 64`).
 
-**Bước 3 — LSH Banding (Leskovec, Rajaraman & Ullman, 2020):**
+**Bước 3 - LSH Banding (Leskovec, Rajaraman & Ullman, 2020):**
 Chia chữ ký độ dài $m = b \times r$ thành $b$ dải (*bands*), mỗi dải gồm $r$ hàng (*rows*). Hai văn bản được xem là cặp ứng viên nếu **ít nhất một dải khớp hoàn toàn trên cả $r$ hàng**. Đặt $s = J(A, B)$:
 - Xác suất khớp cả $r$ hàng trong **1 dải**: $s^r$.
 - Xác suất không khớp trên **1 dải**: $1 - s^r$.
@@ -287,7 +287,7 @@ for ex in pii_examples:
 ## 7. Tài liệu tham khảo
 
 - ⭐ **Broder, A. Z. (1997).** *On the Resemblance and Containment of Documents*. SEQUENCES (MinHash).
-- ⭐ **Leskovec, J., Rajaraman, A. & Ullman, J. D. (2020).** *Mining of Massive Datasets* (3rd ed., Ch. 3: Finding Similar Items — LSH Banding).
+- ⭐ **Leskovec, J., Rajaraman, A. & Ullman, J. D. (2020).** *Mining of Massive Datasets* (3rd ed., Ch. 3: Finding Similar Items - LSH Banding).
 - **Lee, K. et al. (2022).** *Deduplicating Training Data Makes Language Models Better*. ACL.
 - **Soldaini, L. et al. (2024).** *Dolma: an Open Corpus of Three Trillion Tokens for Language Model Pretraining Research*. ACL.
 - **Penedo, G. et al. (2024).** *The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale*. NeurIPS Datasets & Benchmarks.

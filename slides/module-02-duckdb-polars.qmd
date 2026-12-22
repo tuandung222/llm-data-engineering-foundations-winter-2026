@@ -1,5 +1,5 @@
 ---
-title: "Module 02 & 03 — DuckDB SQL & Polars Lazy API"
+title: "Module 02 & 03 - DuckDB SQL & Polars Lazy API"
 subtitle: "Phân tích LLM Telemetry bằng Window Functions, Hive Partitioning và xử lý đa nhân Rust"
 format:
   revealjs:
@@ -113,4 +113,4 @@ uv run python labs/lab02_duckdb_llm_logs.py
 uv run pytest tests/test_formats_and_analytics.py
 ```
 
-- Xem chi tiết tại [Module 02 — DuckDB SQL](../docs/02-sql-duckdb.qmd) và [Module 03 — Polars Lazy API](../docs/03-polars-lazy.qmd).
+- Xem chi tiết tại [Module 02: DuckDB SQL](../docs/02-sql-duckdb.qmd) và [Module 03: Polars Lazy API](../docs/03-polars-lazy.qmd).

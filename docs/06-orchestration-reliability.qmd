@@ -1,5 +1,5 @@
 ---
-title: "Module 06 — Pipeline chuẩn kỹ thuật (Orchestration & Reliability)"
+title: "Module 06: Pipeline chuẩn kỹ thuật (Orchestration & Reliability)"
 subtitle: "Thuật toán Kahn cho DAG, Idempotency, Checkpoint/Resume, Retry và POSIX Atomic Writes"
 ---
 
@@ -23,7 +23,7 @@ Khi một pipeline chạy nhiều bước tự động theo lịch (cron/CI), s�
 
 ## 2. Bản chất kỹ thuật: Bốn trụ cột độ tin cậy
 
-### 2.1 Idempotency — Tính lũy đẳng
+### 2.1 Idempotency - Tính lũy đẳng
 
 Một hàm chuyển đổi trạng thái $f$ được gọi là **idempotent** khi:
 
@@ -244,4 +244,4 @@ with tempfile.TemporaryDirectory() as tmp:
 ## 7. Tài liệu tham khảo
 
 - ⭐ **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (Chương 7 & 11: Atomicity, Idempotency & Fault Tolerance).
-- ⭐ **POSIX `rename(2)` Specification** — Quy định tính nguyên tử trong cùng filesystem và mã lỗi `EXDEV`.
+- ⭐ **POSIX `rename(2)` Specification** - Quy định tính nguyên tử trong cùng filesystem và mã lỗi `EXDEV`.

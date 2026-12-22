@@ -1,5 +1,5 @@
 ---
-title: "Module 06, 07 & 08 — RAG Incremental Sync & DataOps Reliability"
+title: "Module 06, 07 & 08 - RAG Incremental Sync & DataOps Reliability"
 subtitle: "Idempotency, POSIX Atomic Writes, RAG 4-state Sync và CI/CD trên GitHub Actions"
 format:
   revealjs:
@@ -108,4 +108,4 @@ make lint
 make test
 ```
 
-- Xem chi tiết tại [Module 06 — Orchestration](../docs/06-orchestration-reliability.qmd), [Module 07 — RAG Sync](../docs/07-rag-incremental-sync.qmd) và [Module 08 — Capstone](../docs/08-capstone-e2e.qmd).
+- Xem chi tiết tại [Module 06: Orchestration](../docs/06-orchestration-reliability.qmd), [Module 07: RAG Sync](../docs/07-rag-incremental-sync.qmd) và [Module 08: Capstone](../docs/08-capstone-e2e.qmd).

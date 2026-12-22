@@ -1,5 +1,5 @@
 ---
-title: "Module 03 — Xử lý dữ liệu lớn với Polars Lazy API"
+title: "Module 03: Xử lý dữ liệu lớn với Polars Lazy API"
 subtitle: "Arrow memory, Rust đa luồng, Query Optimizer, streaming sink_parquet và ma trận chọn engine"
 ---
 
@@ -118,7 +118,7 @@ print(lazy_plan.explain(optimized=True))
 
 **Điều cần quan sát:** Nhìn vào dòng `PROJECT` ngay dưới nút `NDJson SCAN`:
 - Ở kế hoạch chưa tối ưu: **`PROJECT */6 COLUMNS`** (đọc cả `prompt`, `response`, `meta_tag` dù không hề dùng tới!).
-- Ở kế hoạch đã tối ưu: **`PROJECT 3/6 COLUMNS`** — Polars tự động phân tích phụ thuộc và chỉ đọc đúng 3 cột nguồn (`id`, `source`, `text`) để tính toàn bộ 6 cột đầu ra!
+- Ở kế hoạch đã tối ưu: **`PROJECT 3/6 COLUMNS`** - Polars tự động phân tích phụ thuộc và chỉ đọc đúng 3 cột nguồn (`id`, `source`, `text`) để tính toàn bộ 6 cột đầu ra!
 
 ### 4.2 Thực thi Pipeline & vẽ phân phối `token_estimate` theo ngôn ngữ
 
@@ -255,7 +255,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ## 7. Tài liệu tham khảo
 
-- ⭐ **Polars User Guide** — *Lazy API, Query Optimization & Streaming* (`pola.rs`).
+- ⭐ **Polars User Guide** - *Lazy API, Query Optimization & Streaming* (`pola.rs`).
 - **Moritz, P. et al. (2018).** *Ray: A Distributed Framework for Emerging AI Applications*. OSDI.
 - **Zaharia, M. et al. (2016).** *Apache Spark: A Unified Engine for Big Data Processing*. Communications of the ACM.
 

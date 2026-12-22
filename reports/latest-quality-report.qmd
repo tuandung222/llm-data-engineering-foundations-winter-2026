@@ -1,5 +1,5 @@
 ---
-title: "Data Quality Report — Capstone Pipeline"
+title: "Data Quality Report - Capstone Pipeline"
 subtitle: "Báo cáo tự động sinh cho lần chạy 2026-12-19"
 ---
 
@@ -14,12 +14,12 @@ và xuất bản lên GitHub Pages qua GitHub Actions.
 
 | Bước xử lý | Số bản ghi bị loại | Số bản ghi còn lại |
 | --- | ---: | ---: |
-| Dữ liệu đầu vào (`raw_corpus.jsonl`) | — | 120 |
+| Dữ liệu đầu vào (`raw_corpus.jsonl`) | - | 120 |
 | Heuristic Quality Filter | 12 | 108 |
 | Exact Deduplication (SHA-256) | 10 | 98 |
 | Near-Deduplication (MinHash LSH) | 23 | 75 |
 | Contamination Check (`eval_benchmark`) | 8 | 67 |
-| **Đầu ra cuối (SFT-ready)** | — | **67 (55.83%)** |
+| **Đầu ra cuối (SFT-ready)** | - | **67 (55.83%)** |
 
 ### Chi tiết lý do loại ở Heuristic Filter
 

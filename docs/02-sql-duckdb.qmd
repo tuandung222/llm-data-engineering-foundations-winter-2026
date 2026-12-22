@@ -1,5 +1,5 @@
 ---
-title: "Module 02 — SQL thực chiến trên LLM Logs với DuckDB"
+title: "Module 02: SQL thực chiến trên LLM Logs với DuckDB"
 subtitle: "In-process vectorized OLAP, phân vị P50/P95, Window Functions cho phiên chat và Hive Partition Pruning"
 ---
 
@@ -154,7 +154,7 @@ for r in rows:
     )
 ```
 
-**Điều cần quan sát:** Mệnh đề `FILTER (WHERE ...)` đếm riêng số lỗi `rate_limit` (429) và `timeout` trong **một lần quét bảng duy nhất**. Đặc biệt chú ý `gpt-4o-mini` có `P50` thấp nhất nhưng `P95` lại cao nhất (`1440.5 ms` trên CI) do tập mẫu rơi đúng nhiều request `timeout` hơn ở model đó — minh chứng trực tiếp vì sao nhìn riêng P50 hoặc trung bình dễ bỏ sót đuôi độ trễ.
+**Điều cần quan sát:** Mệnh đề `FILTER (WHERE ...)` đếm riêng số lỗi `rate_limit` (429) và `timeout` trong **một lần quét bảng duy nhất**. Đặc biệt chú ý `gpt-4o-mini` có `P50` thấp nhất nhưng `P95` lại cao nhất (`1440.5 ms` trên CI) do tập mẫu rơi đúng nhiều request `timeout` hơn ở model đó - minh chứng trực tiếp vì sao nhìn riêng P50 hoặc trung bình dễ bỏ sót đuôi độ trễ.
 
 ### 4.2 Trực quan hóa P50/P95 Latency và Chi phí theo Model
 
@@ -246,7 +246,7 @@ with tempfile.TemporaryDirectory() as tmp:
             print(plan_text)
 ```
 
-**Điều cần quan sát:** Trong kế hoạch vật lý do `EXPLAIN` in ra, nút `READ_PARQUET` hiển thị rõ **`File Filters: event_date = '2026-12-19'::DATE`** và **`Scanning Files: 1/7`** — đồng thời `Projections: cost_usd` cho thấy Projection Pushdown cũng đang hoạt động cùng lúc!
+**Điều cần quan sát:** Trong kế hoạch vật lý do `EXPLAIN` in ra, nút `READ_PARQUET` hiển thị rõ **`File Filters: event_date = '2026-12-19'::DATE`** và **`Scanning Files: 1/7`** - đồng thời `Projections: cost_usd` cho thấy Projection Pushdown cũng đang hoạt động cùng lúc!
 
 ::: {.callout-warning}
 ## Cạm bẫy thực tế & Cách phát hiện
@@ -287,4 +287,4 @@ with tempfile.TemporaryDirectory() as tmp:
 
 - ⭐ **Raasveldt, M. & Mühleisen, H. (2019).** *DuckDB: an Embeddable Analytical Database*. Proceedings of ACM SIGMOD.
 - ⭐ **Boncz, P., Zukowski, M. & Nes, N. (2005).** *MonetDB/X100: Hyper-Pipelining Query Execution*. CIDR (nền tảng vectorized execution).
-- **DuckDB Documentation** — Partitioning & `read_parquet` (`hive_partitioning`).
+- **DuckDB Documentation** - Partitioning & `read_parquet` (`hive_partitioning`).

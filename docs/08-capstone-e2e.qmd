@@ -1,5 +1,5 @@
 ---
-title: "Module 08 — Capstone End-to-End & CI/CD DataOps trên GitHub Actions"
+title: "Module 08: Capstone End-to-End & CI/CD DataOps trên GitHub Actions"
 subtitle: "Tích hợp 7 module thành DAG hoàn chỉnh, Automated Quality Gates, giải phẫu 4 Workflows và bản đồ Cloud"
 ---
 
@@ -82,7 +82,7 @@ task_results = runner.run(tasks, run_id=run_id, force=force)
 
 Cấu trúc này đảm bảo `generate_report` chỉ chạy sau khi **cả 3 nhánh** (`validate_and_export_sft`, `analyze_logs`, `sync_rag`) đã hoàn tất và ghi artifact ra đĩa. Mọi task có `retries=1` để chịu lỗi tạm thời.
 
-Trong `_quarto.yml`, khóa `project.render` chỉ liệt kê tường minh `index.qmd`, `syllabus.qmd`, `docs/*.qmd`, `slides/*.qmd`, `reports/*.qmd` và `glossary.qmd` — ngăn Quarto render nhầm dữ liệu mẫu `data/sample/rag_docs/*.md` vào trang web và `search.json`.
+Trong `_quarto.yml`, khóa `project.render` chỉ liệt kê tường minh `index.qmd`, `syllabus.qmd`, `docs/*.qmd`, `slides/*.qmd`, `reports/*.qmd` và `glossary.qmd` - ngăn Quarto render nhầm dữ liệu mẫu `data/sample/rag_docs/*.md` vào trang web và `search.json`.
 
 ## 4. Thực nghiệm chạy thật
 
@@ -255,5 +255,5 @@ plt.show()
 ## 8. Tài liệu tham khảo
 
 - ⭐ **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (tổng quan kiến trúc dữ liệu tin cậy).
-- **Quarto Documentation** — *Websites, Rendering & GitHub Actions Publishing*.
-- **GitHub Actions Documentation** — *Workflow syntax, permissions & `GITHUB_STEP_SUMMARY`*.
+- **Quarto Documentation** - *Websites, Rendering & GitHub Actions Publishing*.
+- **GitHub Actions Documentation** - *Workflow syntax, permissions & `GITHUB_STEP_SUMMARY`*.

@@ -1,5 +1,5 @@
 ---
-title: "Từ điển thuật ngữ (Glossary) — LLM Data Engineering"
+title: "Từ điển thuật ngữ (Glossary) - LLM Data Engineering"
 subtitle: "Giải thích súc tích các thuật ngữ kỹ thuật cốt lõi xuất hiện trong 8 Module"
 ---
 

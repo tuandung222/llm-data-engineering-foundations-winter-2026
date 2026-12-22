@@ -1,5 +1,5 @@
 ---
-title: "Module 05 — Data Quality, Schema Validation & Versioning"
+title: "Module 05: Data Quality, Schema Validation & Versioning"
 subtitle: "Data Contract với Pydantic v2, mẫu Dead-Letter Queue (DLQ), streaming SHA-256 và Dataset Manifest"
 ---
 
@@ -309,5 +309,5 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ## 7. Tài liệu tham khảo
 
-- ⭐ **Pydantic v2 Documentation** — *Validators & Model Validation* (`docs.pydantic.dev`).
+- ⭐ **Pydantic v2 Documentation** - *Validators & Model Validation* (`docs.pydantic.dev`).
 - ⭐ **Kleppmann, M. (2017).** *Designing Data-Intensive Applications*. O'Reilly Media (Chương 10–12: Data Systems, Derived Data & Lineage).
