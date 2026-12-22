@@ -3,6 +3,7 @@ title: "Module 06, 07 & 08 — RAG Incremental Sync & DataOps Reliability"
 subtitle: "Idempotency, POSIX Atomic Writes, RAG 4-state Sync và CI/CD trên GitHub Actions"
 format:
   revealjs:
+    css: ../assets/slides.css
     theme: simple
     slide-number: true
     incremental: true
@@ -44,6 +45,8 @@ Nhấn mạnh sự khác biệt với Windows: `MoveFileExW` có thể báo `Per
 ## 4. Máy trạng thái RAG Incremental Sync
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Disk["Markdown Docs"] --> Diff["So sánh doc_id & SHA-256"]
     Diff --> Skip["Unchanged: 0 re-embed"]
@@ -69,6 +72,8 @@ Nhấn mạnh vì sao không dùng `mtime`: trên CI runner sau `git checkout`, 
 ## 6. Capstone DAG kết nối 6 bước
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     I["ingest"] --> C["curate"] --> V["validate_and_export_sft"] --> R["generate_report"]
     I --> A["analyze_logs"] --> R

@@ -27,6 +27,8 @@ Các nghiên cứu về dữ liệu huấn luyện quy mô lớn như Lee et al.
 ### 2.1 Nguyên tắc sắp xếp: Rẻ trước, Đắt sau
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TD
     In["Raw Corpus (N bản ghi)"] -->|"O(n), duyệt ký tự"| Q["1. Heuristic Quality Filter<br/>min_chars, min_words, symbol_ratio, dup_lines"]
     Q -->|"O(n), SHA-256"| Ex["2. Exact Deduplication<br/>Loại bản sao khớp 100% sau normalize"]
@@ -128,6 +130,10 @@ Chi tiết đáng chú ý:
 ### 4.1 Đường cong chữ S của LSH Banding (cố định $m = b \times r = 64$)
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ"
+from course_pipeline.plotting import apply_publication_style
+apply_publication_style()
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -190,6 +196,8 @@ for reason, preview in sorted(seen_reasons.items()):
 ```
 
 ```{python}
+from course_pipeline.plotting import apply_publication_style
+apply_publication_style()
 cleaned, stats = curate_corpus(raw_records, eval_texts)
 for key, value in stats.items():
     print(f"{key:<28}: {value}")

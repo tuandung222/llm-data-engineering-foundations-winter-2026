@@ -3,6 +3,7 @@ title: "Data Engineering thực chiến cho NLP/LLM Data Scientist"
 subtitle: "Động lực, ranh giới trách nhiệm, cấu trúc Parquet và stack Local-First"
 format:
   revealjs:
+    css: ../assets/slides.css
     theme: simple
     slide-number: true
     incremental: true
@@ -44,6 +45,8 @@ Nhấn mạnh mục tiêu không phải biến Data Scientist thành Platform En
 ## 4. Kiến trúc Local-First của khóa học
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Raw["Raw JSONL & Markdown"] --> PyArrow["PyArrow & Parquet (Zstd)"]
     Raw --> DuckDB["DuckDB SQL + Vector FLOAT[]"]
@@ -67,6 +70,8 @@ flowchart LR
 ## 6. Giải phẫu tệp Apache Parquet
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     H["PAR1"] --> RG["Row Groups (Column Chunks + Data Pages)"] --> F["Footer (Schema + Min/Max Stats)"]
 ```

@@ -33,6 +33,8 @@ Khóa học này giải quyết trọn vẹn 4 bài toán đó bằng **kiến t
 ## 3. Kiến trúc hệ thống Local-First của khóa học
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Raw["Raw Corpus & Logs<br/>(JSONL / Markdown)"] --> Fmt["Module 01: PyArrow<br/>Parquet Zstd & Arrow IPC"]
     Raw --> Duck["Module 02: DuckDB<br/>SQL, Window & Partitioning"]

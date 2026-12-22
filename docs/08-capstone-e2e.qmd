@@ -24,6 +24,8 @@ Nếu không có lớp tích hợp và CI/CD này, bài giảng và pipeline d�
 ## 2. Kiến trúc Capstone DAG & Giải phẫu 4 Workflows
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     subgraph Data["data/sample/"]
         Raw["raw_corpus.jsonl"]
@@ -151,6 +153,10 @@ assert all_passed, "Quality gate failed!"
 ### 4.3 Executive Dashboard từ Output thực của Capstone
 
 ```{python}
+#| code-fold: true
+#| code-summary: "Xem code vẽ biểu đồ"
+from course_pipeline.plotting import apply_publication_style
+apply_publication_style()
 import matplotlib.pyplot as plt
 
 fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.0))

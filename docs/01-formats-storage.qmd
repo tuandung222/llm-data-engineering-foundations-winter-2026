@@ -47,6 +47,8 @@ Giả sử ta có 3 bản ghi với 3 cột `(id, source, text)`. Trên đĩa (m
 Theo đặc tả `parquet-format` của Apache Software Foundation, một tệp `.parquet` có cấu trúc tự mô tả gồm header, các `Row Group`, và phần `Footer` đặt ở **cuối tệp**:
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart TB
     subgraph PQ["Cấu trúc nhị phân tệp .parquet"]
         H["Magic bytes: PAR1 (4 bytes)"]
@@ -215,6 +217,8 @@ print(f"Tỷ lệ giảm RAM: {100.0 * (1.0 - slim_tbl.nbytes / full_tbl.nbytes)
 ### 5.3 Benchmark 4 định dạng & trực quan hóa
 
 ```{python}
+from course_pipeline.plotting import apply_publication_style
+apply_publication_style()
 import matplotlib.pyplot as plt
 
 from course_pipeline.formats import benchmark_formats

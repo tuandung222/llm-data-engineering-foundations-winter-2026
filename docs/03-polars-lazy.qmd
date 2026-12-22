@@ -27,6 +27,8 @@ Hai giới hạn cố hữu của cách viết Pandas truyền thống cho bài 
 ## 2. Bản chất kỹ thuật: Logical Plan & Query Optimizer
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     subgraph Eager["Eager Mode (pl.read_* / Pandas)"]
         E1["Đọc đủ mọi cột"] --> E2["Cấp phát cột trung gian"] --> E3["Lọc dòng sau cùng"]
@@ -121,6 +123,8 @@ print(lazy_plan.explain(optimized=True))
 ### 4.2 Thực thi Pipeline & vẽ phân phối `token_estimate` theo ngôn ngữ
 
 ```{python}
+from course_pipeline.plotting import apply_publication_style
+apply_publication_style()
 import tempfile
 from pathlib import Path
 

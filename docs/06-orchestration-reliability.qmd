@@ -38,6 +38,8 @@ Trong Data Engineering (Kleppmann, 2017), ta đạt tính idempotent bằng hai 
 ### 2.2 Sắp xếp DAG bằng thuật toán Kahn
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Ingest["ingest<br/>in_degree=0"] --> Curate["curate<br/>in_degree=1"]
     Curate --> Export["validate_and_export_sft<br/>in_degree=1"]

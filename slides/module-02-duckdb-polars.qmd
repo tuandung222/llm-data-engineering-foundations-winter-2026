@@ -3,6 +3,7 @@ title: "Module 02 & 03 — DuckDB SQL & Polars Lazy API"
 subtitle: "Phân tích LLM Telemetry bằng Window Functions, Hive Partitioning và xử lý đa nhân Rust"
 format:
   revealjs:
+    css: ../assets/slides.css
     theme: simple
     slide-number: true
     incremental: true
@@ -46,6 +47,8 @@ ORDER BY total_cost_usd DESC;
 ## 4. Phân tích Multi-turn Session với Window Functions
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Logs["llm_logs.jsonl"] --> W["PARTITION BY session_id<br/>ORDER BY timestamp, event_id"]
     W --> RN["ROW_NUMBER(): thứ tự lượt"]
@@ -76,6 +79,8 @@ TO 'logs_partitioned'
 ## 7. Query Optimizer trong Polars Lazy API
 
 ```{mermaid}
+%%| echo: false
+%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#EFF6FF', 'primaryTextColor': '#0F172A', 'primaryBorderColor': '#2563EB', 'lineColor': '#64748B', 'secondaryColor': '#ECFDF5', 'tertiaryColor': '#FFFBEB', 'clusterBkg': '#F8FAFC', 'clusterBorder': '#CBD5E1', 'fontFamily': 'Inter, system-ui, sans-serif', 'fontSize': '13px'}}}%%
 flowchart LR
     Scan["scan_ndjson"] --> Filter["filter(len_chars > 0)"]
     Filter --> Expr["with_columns(token_estimate, language_hint)"]
